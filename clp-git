@@ -420,7 +420,7 @@ function supervisorAll(): array {
     return $all;
 }
 
-function cmdSupervisor(array $pos, bool $json): void {
+function cmdSupervisor(array $pos, bool $json, bool $follow = false): void {
     [$action, $prog] = $pos + [null, null];
     if ($action === null) {
         $all = supervisorAll();
@@ -431,7 +431,7 @@ function cmdSupervisor(array $pos, bool $json): void {
     if ($action === 'reload') { sh(['supervisorctl', 'reread']); sh(['supervisorctl', 'update']); return; }
     if (!in_array($action, ['start', 'stop', 'restart', 'tail'], true)) throw new Fail('usage: supervisor [--json] | supervisor start|stop|restart|tail <program> | supervisor reload');
     if (!preg_match('/^[A-Za-z0-9_.:-]{1,100}$/D', (string)$prog) || !isset(supervisorAll()[$prog])) throw new Fail("unknown supervisor program '$prog'");
-    sh($action === 'tail' ? ['supervisorctl', 'tail', '-16000', $prog] : ['supervisorctl', $action, $prog]);
+    sh($action === 'tail' ? ['supervisorctl', 'tail', ...($follow ? ['-f'] : ['-16000']), $prog] : ['supervisorctl', $action, $prog]);
 }
 
 /** UI allowlist: print it, or replace it with stdin (validated). */
@@ -547,12 +547,12 @@ usage: clp-git <command>
   service <name> <site-user> "<command>" [--dir=...] [--port=]   standalone service (no Git),
                              managed with start/stop/proc/env/run/logs/remove like an app
   supervisor [--json]        all supervisor programs on the server
-  supervisor start|stop|restart|tail <program> | supervisor reload
+  supervisor start|stop|restart|tail <program> [--follow] | supervisor reload
   allow [--set]              print, or replace from stdin, the UI IP allowlist (IP/CIDR per line)
   env <name> [--set]         print .env, or replace it with stdin (written as the site user)
   users                      site users and their CloudPanel domains (JSON)
   run <name> "<command>"     run a one-off command as the site user in the app dir (e.g. make:admin)
-  logs <name> [lines] [--deploy | --proc=<process>]
+  logs <name> [lines] [--deploy | --proc=<process>] [--follow]   --follow streams new lines (tail -F)
   hook <name>                webhook URL + secret (created on first call)
   webhook <name> --sig=|--token=   internal: called by hook.php, payload on stdin
   remove <name>              stop and unregister (keeps code and log)
@@ -574,11 +574,11 @@ function main(array $argv): int {
             'deploy' => in_array('--bg', $pos, true) ? queueDeploy(project($arg)['name']) : cmdDeploy($arg),
             'start', 'stop', 'restart' => sh(array_merge(['supervisorctl', $cmd], supervisorNames(project($arg)))),
             'status' => passthru('supervisorctl status ' . implode(' ', array_map('escapeshellarg', supervisorNames(project($arg))))),
-            'logs' => sh(['tail', '-n', (string)max(1, min(5000, (int)(array_values(preg_grep('/^[0-9]+$/D', array_slice($pos, 1)))[0] ?? 200))),
+            'logs' => sh(['tail', '-n', (string)max(1, min(5000, (int)(array_values(preg_grep('/^[0-9]+$/D', array_slice($pos, 1)))[0] ?? 200))), ...(in_array('--follow', $pos, true) ? ['-F'] : []),
                 LOG_DIR . '/' . project($arg)['name'] . (in_array('--deploy', $pos, true) ? '.deploy' : (isset($o['proc']) ? '_' . vProc($o['proc']) : '')) . '.log']),
             'proc' => cmdProc($pos),
             'service' => cmdService($pos, $o),
-            'supervisor' => cmdSupervisor(array_values(array_diff($pos, ['--json'])), in_array('--json', $pos, true)),
+            'supervisor' => cmdSupervisor(array_values(array_diff($pos, ['--json', '--follow'])), in_array('--json', $pos, true), in_array('--follow', $pos, true)),
             'allow' => cmdAllow(in_array('--set', $pos, true)),
             'env' => cmdEnv($arg, in_array('--set', $pos, true)),
             'users' => print(json_encode(siteUsers(), JSON_UNESCAPED_SLASHES) . "\n"),

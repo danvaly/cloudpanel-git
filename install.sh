@@ -55,7 +55,7 @@ After=network.target
 
 [Service]
 User=clp-git
-Environment=PHP_CLI_SERVER_WORKERS=4
+Environment=PHP_CLI_SERVER_WORKERS=16
 Environment=CLP_PANEL_URL=$PANEL_URL
 ExecStart=$PHP -d session.save_path=/var/lib/clp-git/sessions -d expose_php=0 -S 127.0.0.1:$PORT -t /opt/clp-git/public
 Restart=always

@@ -47,7 +47,7 @@ clp-git add hopadeals hopadeals git@github.com:danvaly/hopadeals.git --type=lara
 ```bash
 clp-git deploy <name> [--bg]                  # pull --ff-only, build, restart every process
 clp-git list | status <name> | start|stop|restart <name>
-clp-git logs <name> [lines] [--proc=queue | --deploy]
+clp-git logs <name> [lines] [--proc=queue | --deploy] [--follow]
 clp-git proc <name> [<process> "<cmd>" | <process> --remove]   # extra processes
 clp-git run <name> "<cmd>"                    # one-off as the site user, e.g. migrate, make:admin
 clp-git env <name> [--set < file]             # read / replace .env
@@ -61,6 +61,8 @@ clp-git service bot shop "node bot.js" [--dir=/home/shop/bot] [--port=4000]   # 
 clp-git supervisor [--json]                                       # every supervisor program on the server
 clp-git supervisor start|stop|restart|tail <program> | supervisor reload
 ```
+
+Logs in the UI stream live (Server-Sent Events over `tail -F`). The viewer stays at the bottom unless you scroll up. Each open log viewer holds one of the UI's 16 PHP workers for up to 10 minutes, then reconnects.
 
 The UI's **Supervisor** page shows every program, with start, stop, restart and log buttons. Services are managed like apps, with processes, `.env`, commands and logs, but they have no deploy or webhook.
 

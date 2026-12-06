@@ -48,8 +48,66 @@ function cliJson(array $args): array {
 
 function stateBadge(string $s): string { return '<span class="b ' . h($s) . '">' . h($s) . '</span>'; }
 
+/**
+ * Live log as Server-Sent Events: `clp-git logs ... --follow` (tail -F) or `supervisor tail --follow`.
+ * Each connection starts with a "reset" event and the last lines, so EventSource reconnects never duplicate.
+ * Streams end after 10 minutes (frees the php -S worker); the browser reconnects by itself.
+ */
+function streamLog(array $args): never {
+    session_write_close();
+    ignore_user_abort(true); // otherwise PHP kills this script on disconnect, before it can stop the tail
+    header('Content-Type: text/event-stream');
+    header('Cache-Control: no-cache');
+    header('X-Accel-Buffering: no'); // stop Nginx (CloudPanel proxy) from buffering the stream
+    while (ob_get_level()) ob_end_flush();
+    echo "retry: 3000\nevent: reset\ndata: \n\n";
+    flush();
+    $p = proc_open(array_merge(['timeout', '600', 'sudo', '-n', CLI], $args), [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, '/');
+    stream_set_blocking($pipes[1], false);
+    $buf = '';
+    while (!connection_aborted()) {
+        $r = [$pipes[1]]; $w = $e = null;
+        $n = @stream_select($r, $w, $e, 15);
+        if ($n === false) break;
+        if ($n === 0) { echo ": ping\n\n"; flush(); continue; } // keepalive; also detects a closed tab
+        $chunk = fread($pipes[1], 65536);
+        if ($chunk === '' || $chunk === false) { if (feof($pipes[1])) break; continue; }
+        $lines = explode("\n", $buf . $chunk);
+        $buf = array_pop($lines);
+        foreach ($lines as $l) echo 'data: ' . rtrim($l, "\r") . "\n\n";
+        flush();
+    }
+    proc_terminate($p);
+    proc_close($p);
+    exit;
+}
+
+/** Log viewer bound to a stream URL: follows the bottom unless the user scrolls up. */
+function logViewer(string $title, string $src, string $close): string {
+    return '<section id="logview"><div class="row" style="justify-content:space-between"><h2 style="margin:0">' . h($title)
+        . ' <small id="logstate" class="muted">connecting…</small></h2><span class="row"><label style="flex-direction:row;align-items:center;gap:6px">'
+        . '<input type="checkbox" id="logfollow" checked> Follow (stay at bottom)</label><a href="' . h($close) . '">Close</a></span></div>'
+        . '<pre id="log" tabindex="0" aria-label="' . h($title) . '" style="height:60vh;max-height:none;margin-top:10px"></pre></section>'
+        . '<script>(()=>{const pre=document.getElementById("log"),f=document.getElementById("logfollow"),st=document.getElementById("logstate");'
+        . 'let lines=0,auto=false;const bottom=()=>{auto=true;pre.scrollTop=pre.scrollHeight;};'
+        . 'pre.addEventListener("scroll",()=>{if(auto){auto=false;return;}f.checked=pre.scrollHeight-pre.scrollTop-pre.clientHeight<30;});'
+        . 'f.addEventListener("change",()=>{if(f.checked)bottom();});'
+        . 'const es=new EventSource(' . json_encode($src, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ');'
+        . 'es.onopen=()=>{st.textContent="live";};es.onerror=()=>{st.textContent="reconnecting…";};'
+        . 'es.addEventListener("reset",()=>{pre.textContent="";lines=0;});'
+        . 'es.onmessage=e=>{pre.append(e.data+"\n");if(++lines>5000){pre.removeChild(pre.firstChild);lines--;}if(f.checked)bottom();};'
+        . 'addEventListener("pagehide",()=>es.close());})();</script>';
+}
+
 $app = is_string($_GET['app'] ?? null) ? $_GET['app'] : '';
 $page = is_string($_GET['page'] ?? null) ? $_GET['page'] : '';
+$log = is_string($_GET['log'] ?? null) ? $_GET['log'] : '';
+if (isset($_GET['stream']) && is_string($_GET['stream'])) {
+    if (empty($_SESSION['auth'])) { http_response_code(403); exit; }
+    streamLog($_GET['stream'] === 'program'
+        ? ['supervisor', 'tail', $log, '--follow']
+        : array_merge(['logs', $app, '200', '--follow'], match ($log) { 'main', '' => [], 'deploy' => ['--deploy'], default => ["--proc=$log"] }));
+}
 $out = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $_POST = array_map(fn($v) => is_string($v) ? $v : '', $_POST);
@@ -70,8 +128,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $args = match ($a) {
         'deploy' => ['deploy', $n, '--bg'],
         'start', 'stop', 'restart', 'status', 'remove', 'hook' => [$a, $n],
-        'logs' => array_merge(['logs', $n, '300'], ($_POST['proc'] ?? '') !== '' ? ['--proc=' . $_POST['proc']] : []),
-        'deploylog' => ['logs', $n, '300', '--deploy'],
         'key' => ['key', $_POST['user'] ?? ''],
         'run' => ['run', $n, $_POST['command'] ?? ''],
         'proc_set' => ['proc', $n, $_POST['proc'] ?? '', $_POST['command'] ?? ''],
@@ -99,6 +155,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $out = ['title' => trim("$a $n " . ($_POST['op'] ?? '') . ' ' . ($_POST['program'] ?? '')) . ($code ? " (failed, exit $code)" : ''), 'text' => $text, 'ok' => !$code];
         if (in_array($a, ['add', 'service_add'], true) && !$code) $app = $n;
         if ($a === 'remove' && !$code) $app = '';
+        if ($a === 'deploy' && !$code) $log = 'deploy'; // watch the background deploy live
     }
 }
 $csrf = h($_SESSION['csrf']);
@@ -158,14 +215,15 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 <form method="post" action="<?= h($act) ?>" class="row" style="margin-top:12px"><?= $hidden . $nameField ?>
 <?php if ($isGit): ?><button class="p" name="action" value="deploy">Deploy</button><?php endif ?><button name="action" value="restart">Restart all</button>
 <button name="action" value="<?= $running ? 'stop' : 'start' ?>"><?= $running ? 'Stop all' : 'Start all' ?></button><button name="action" value="status">Status</button>
-<?php if ($isGit): ?><button name="action" value="deploylog">Deploy log</button><button name="action" value="hook">Webhook</button><?php endif ?>
+<?php if ($isGit): ?><a href="<?= h("$act&log=deploy#logview") ?>">Deploy log</a> <button name="action" value="hook">Webhook</button><?php endif ?>
 <button class="d" name="action" value="remove" onclick="return confirm('Remove <?= h($p['name']) ?>? Code, .env and the CloudPanel site are kept.')">Remove</button></form></section>
+<?php if ($log !== ''): ?><?= logViewer(($log === 'deploy' ? 'Deploy log' : "Log: $log") . " · {$p['name']}", "$act&stream=app&log=" . rawurlencode($log), $act) ?><?php endif ?>
 
 <section><h2>Processes</h2><table><thead><tr><th>Process</th><th>Command</th><th>State</th><th></th></tr></thead><tbody>
 <?php foreach (['' => $p['cmd']] + ($p['procs'] ?? []) as $k => $c): $st = $k === '' ? $p['state'] : ($p['proc_states'][$k] ?? 'UNKNOWN'); ?>
 <tr><td><strong><?= $k === '' ? 'main' : h($k) ?></strong></td><td><code><?= h($c) ?></code></td><td><?= stateBadge($st) ?></td>
 <td><form method="post" action="<?= h($act) ?>" class="i"><?= $hidden . $nameField ?><input type="hidden" name="proc" value="<?= h($k) ?>">
-<button name="action" value="logs">Logs</button><?php if ($k !== ''): ?> <button class="d" name="action" value="proc_remove" onclick="return confirm('Remove process <?= h($k) ?>?')">Remove</button><?php endif ?></form></td></tr>
+<a href="<?= h("$act&log=" . rawurlencode($k === '' ? 'main' : $k) . '#logview') ?>">Logs</a><?php if ($k !== ''): ?> <button class="d" name="action" value="proc_remove" onclick="return confirm('Remove process <?= h($k) ?>?')">Remove</button><?php endif ?></form></td></tr>
 <?php endforeach ?></tbody></table>
 <form method="post" action="<?= h($act) ?>" class="row" style="margin-top:12px"><?= $hidden . $nameField ?>
 <input name="proc" required pattern="[a-z0-9][a-z0-9\-]{0,19}" placeholder="process name, e.g. worker" aria-label="Process name" style="width:200px">
@@ -188,6 +246,7 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 <?php elseif ($app): ?><section><p>No app named <?= h($app) ?>. <a href="./">Back</a></p></section>
 
 <?php elseif ($page === 'supervisor'): [$progs, $sj] = cliJson(['supervisor', '--json']); ?>
+<?php if ($log !== ''): ?><?= logViewer("Log: $log", '?page=supervisor&stream=program&log=' . rawurlencode($log), '?page=supervisor') ?><?php endif ?>
 <section><h2>Supervisor programs</h2>
 <form method="post" action="?page=supervisor" class="row" style="margin-bottom:12px"><?= $hidden ?><button name="action" value="sv_reload">Reload config (reread + update)</button>
 <span class="muted">Every program on this server. Programs named <code>clpgit-*</code> belong to the apps and services here.</span></form>
@@ -197,7 +256,8 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 <tr><td><strong><?= h($r['program']) ?></strong><?php if ($own && isset($projects[$own])): ?><br><small><a href="?app=<?= h(rawurlencode($own)) ?>">manage <?= h($own) ?></a></small><?php endif ?></td>
 <td><?= stateBadge($r['state']) ?></td><td class="muted"><?= h($r['info']) ?></td>
 <td><form method="post" action="?page=supervisor" class="i"><?= $hidden ?><input type="hidden" name="action" value="sv"><input type="hidden" name="program" value="<?= h($r['program']) ?>">
-<?php foreach (['start' => 'Start', 'stop' => 'Stop', 'restart' => 'Restart', 'tail' => 'Log'] as $op => $label): ?><button name="op" value="<?= $op ?>"><?= $label ?></button> <?php endforeach ?></form></td></tr>
+<?php foreach (['start' => 'Start', 'stop' => 'Stop', 'restart' => 'Restart'] as $op => $label): ?><button name="op" value="<?= $op ?>"><?= $label ?></button> <?php endforeach ?></form>
+<a href="?page=supervisor&amp;log=<?= h(rawurlencode($r['program'])) ?>#logview">Log</a></td></tr>
 <?php endforeach ?></tbody></table><?php endif ?></section>
 
 <section><h2>Add service</h2><p class="muted">A long-running command that isn't a Git app, such as a worker, a bot or a tunnel. It runs as a site user and is restarted if it stops. After adding, manage it like an app: processes, .env, logs and commands.</p>
