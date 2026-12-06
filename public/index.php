@@ -1,10 +1,24 @@
 <?php
 // clp-git web UI. Runs as the unprivileged "clp-git" user; its only privilege is `sudo clp-git`,
-// so all validation lives in the CLI. Listens on 127.0.0.1; expose it via a CloudPanel reverse-proxy site.
+// so all validation lives in the CLI. Listens on 127.0.0.1; reach it by SSH tunnel or a CloudPanel reverse-proxy site.
 declare(strict_types=1);
+require __DIR__ . '/../lib/access.php';
 
 const CLI = '/opt/clp-git/clp-git';
 const PASSWD_FILE = '/etc/clp-git/ui.passwd';
+// CloudPanel site pages: https://<panel>/site/<domain>/<page>. "settings" and "security" are confirmed paths;
+// the rest follow the same pattern. shortcut: unverified paths, fix here if one 404s.
+const PANEL_PAGES = [
+    'settings' => 'Settings', 'vhost' => 'Vhost', 'databases' => 'Databases', 'security' => 'Security',
+    'certificates' => 'SSL/TLS', 'users' => 'SSH/FTP', 'cron-jobs' => 'Cron Jobs', 'file-manager' => 'File Manager', 'logs' => 'Logs',
+];
+
+// IP allowlist first: nothing else (not even the login page) is served to other addresses.
+$ip = clientIp($_SERVER);
+try { $rules = parseAllow((string)@file_get_contents(ALLOW_FILE)); } catch (InvalidArgumentException) { $rules = []; }
+if (!ipAllowed($ip, $rules)) { http_response_code(403); header('Content-Type: text/plain'); exit("Forbidden for $ip\n"); }
+
+$panel = rtrim(getenv('CLP_PANEL_URL') ?: 'https://' . preg_replace('/:\d+$/', '', $_SERVER['HTTP_HOST'] ?? 'localhost') . ':8443', '/');
 
 session_set_cookie_params(['httponly' => true, 'samesite' => 'Strict', 'secure' => ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https']);
 session_start();
@@ -13,13 +27,19 @@ $_SESSION['csrf'] ??= bin2hex(random_bytes(16));
 function h(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES); }
 
 /** @return array{int,string} exit code and combined output */
-function cli(array $args): array {
-    // timeout: php -S handles one request per worker, so a hung clone/build must not block forever
-    $p = proc_open(array_merge(['timeout', '900', 'sudo', '-n', CLI], $args), [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, '/');
+function cli(array $args, ?string $stdin = null): array {
+    // timeout: a hung command must not hold a php -S worker forever. Deploys run in the background (--bg).
+    $p = proc_open(array_merge(['timeout', '900', 'sudo', '-n', CLI], $args),
+        [0 => $stdin === null ? ['file', '/dev/null', 'r'] : ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, '/');
+    if ($stdin !== null) { fwrite($pipes[0], $stdin); fclose($pipes[0]); }
     $out = stream_get_contents($pipes[1]);
     return [proc_close($p), $out];
 }
 
+function stateBadge(string $s): string { return '<span class="b ' . h($s) . '">' . h($s) . '</span>'; }
+
+$app = is_string($_GET['app'] ?? null) ? $_GET['app'] : '';
+$page = is_string($_GET['page'] ?? null) ? $_GET['page'] : '';
 $out = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $_POST = array_map(fn($v) => is_string($v) ? $v : '', $_POST);
@@ -33,76 +53,195 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if (empty($_SESSION['auth'])) { http_response_code(403); exit; }
     if ($a === 'logout') { session_destroy(); header('Location: ./'); exit; }
-    session_write_close(); // don't hold the session lock while a deploy runs
+    session_write_close(); // don't hold the session lock while a command runs
     $n = $_POST['name'] ?? '';
+    $stdin = null;
+    $opt = fn(array $keys) => array_map(fn($k) => "--$k=" . $_POST[$k], array_filter($keys, fn($k) => ($_POST[$k] ?? '') !== ''));
     $args = match ($a) {
-        'deploy', 'start', 'stop', 'restart', 'status', 'remove' => [$a, $n],
-        'logs' => ['logs', $n, '300'],
+        'deploy' => ['deploy', $n, '--bg'],
+        'start', 'stop', 'restart', 'status', 'remove', 'hook' => [$a, $n],
+        'logs' => array_merge(['logs', $n, '300'], ($_POST['proc'] ?? '') !== '' ? ['--proc=' . $_POST['proc']] : []),
         'deploylog' => ['logs', $n, '300', '--deploy'],
-        'hook' => ['hook', $n],
         'key' => ['key', $_POST['user'] ?? ''],
-        'add' => array_merge(['add', $n, $_POST['user'] ?? '', $_POST['repo'] ?? ''], array_map(
-            fn($k) => "--$k=" . ($k === 'build' && isset($_POST['nobuild']) ? '' : $_POST[$k]),
-            array_filter(['type', 'port', 'domain', 'node', 'branch', 'cmd', 'build'], fn($k) => ($_POST[$k] ?? '') !== '' || ($k === 'build' && isset($_POST['nobuild'])))
-        )),
+        'run' => ['run', $n, $_POST['command'] ?? ''],
+        'proc_set' => ['proc', $n, $_POST['proc'] ?? '', $_POST['command'] ?? ''],
+        'proc_remove' => ['proc', $n, $_POST['proc'] ?? '', '--remove'],
+        'env_save' => ['env', $n, '--set'],
+        'sv' => ['supervisor', $_POST['op'] ?? '', $_POST['program'] ?? ''],
+        'sv_reload' => ['supervisor', 'reload'],
+        'service_add' => array_merge(['service', $n, $_POST['user'] ?? '', $_POST['command'] ?? ''], $opt(['dir', 'port'])),
+        'allow_save' => ['allow', '--set'],
+        'add' => array_merge(['add', $n, $_POST['user'] ?? '', $_POST['repo'] ?? '', '--bg'], $opt(['type', 'port', 'domain', 'node', 'branch', 'cmd', 'build']),
+            isset($_POST['nobuild']) ? ['--build='] : []),
         default => null,
     };
-    if ($args) { [$code, $text] = cli($args);
-        $text = str_replace('<clp-git UI domain>', $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? '<clp-git UI domain>', $text); $out = ['title' => "$a $n" . ($code ? " (failed, exit $code)" : ''), 'text' => $text, 'ok' => !$code]; }
+    if ($a === 'env_save') $stdin = str_replace("\r\n", "\n", $_POST['env'] ?? ''); // browsers submit CRLF
+    if ($a === 'allow_save') {
+        $stdin = str_replace("\r\n", "\n", $_POST['allow'] ?? '');
+        try {
+            if (!ipAllowed($ip, parseAllow($stdin))) { $args = null; $out = ['title' => 'Not saved', 'text' => "This list does not include your current IP ($ip), so saving it would lock you out.", 'ok' => false]; }
+        } catch (InvalidArgumentException $e) { $args = null; $out = ['title' => 'Not saved', 'text' => $e->getMessage(), 'ok' => false]; }
+    }
+    if ($args) {
+        [$code, $text] = cli($args, $stdin);
+        if ($a === 'env_save' && !$code && isset($_POST['restart'])) { [$code, $more] = cli(['restart', $n]); $text .= $more; }
+        $text = str_replace('<clp-git UI domain>', $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? '<clp-git UI domain>', $text);
+        $out = ['title' => trim("$a $n " . ($_POST['op'] ?? '') . ' ' . ($_POST['program'] ?? '')) . ($code ? " (failed, exit $code)" : ''), 'text' => $text, 'ok' => !$code];
+        if (in_array($a, ['add', 'service_add'], true) && !$code) $app = $n;
+        if ($a === 'remove' && !$code) $app = '';
+    }
 }
 $csrf = h($_SESSION['csrf']);
+$hidden = '<input type="hidden" name="csrf" value="' . $csrf . '">';
+$authed = !empty($_SESSION['auth']);
 ?><!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Git Apps · CloudPanel</title>
+<title><?= $app ? h($app) . ' · ' : ($page ? h(ucfirst($page)) . ' · ' : '') ?>Git Apps · CloudPanel</title>
 <style>
 :root{--b:#1f6feb;--bg:#f6f8fa;--bd:#d0d7de;--t:#1f2328;--m:#59636e}
 *{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--t)}
-header{background:#fff;border-bottom:1px solid var(--bd);padding:12px 24px;display:flex;justify-content:space-between;align-items:center}
-main{max-width:1100px;margin:24px auto;padding:0 16px}section{background:#fff;border:1px solid var(--bd);border-radius:8px;padding:16px;margin-bottom:20px}
-h1{font-size:18px;margin:0}h2{font-size:15px;margin:0 0 12px}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px;border-top:1px solid var(--bd);vertical-align:middle}th{border:0;color:var(--m);font-weight:500}
-button{font:inherit;padding:4px 10px;border:1px solid var(--bd);border-radius:6px;background:#fff;cursor:pointer}button.p{background:var(--b);border-color:var(--b);color:#fff}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--b);outline-offset:1px}
-form.i{display:inline}label{display:flex;flex-direction:column;gap:2px;color:var(--m);font-size:13px}input,select{font:inherit;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;color:var(--t)}
-.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-bottom:12px}.s{font-weight:600}.RUNNING{color:#1a7f37}.FATAL,.BACKOFF,.EXITED{color:#cf222e}
-pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:auto;max-height:420px;white-space:pre-wrap}.err h2{color:#cf222e}.muted{color:var(--m)}
+header{background:#fff;border-bottom:1px solid var(--bd);padding:12px 24px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}header nav{margin-left:auto;display:flex;gap:14px;align-items:center}
+header nav a[aria-current]{font-weight:600;color:var(--t);text-decoration:none}
+a{color:var(--b)}main{max-width:1150px;margin:24px auto;padding:0 16px}section{background:#fff;border:1px solid var(--bd);border-radius:8px;padding:16px;margin-bottom:20px}
+h1{font-size:18px;margin:0}h1 a{color:inherit;text-decoration:none}h2{font-size:15px;margin:0 0 12px}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px;border-top:1px solid var(--bd);vertical-align:middle}th{border:0;color:var(--m);font-weight:500}
+button{font:inherit;padding:4px 10px;border:1px solid var(--bd);border-radius:6px;background:#fff;cursor:pointer}button.p{background:var(--b);border-color:var(--b);color:#fff}button.d{color:#cf222e}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid var(--b);outline-offset:1px}
+form.i{display:inline}label{display:flex;flex-direction:column;gap:2px;color:var(--m);font-size:13px}input,select,textarea{font:inherit;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;color:var(--t)}
+textarea{width:100%;font:13px/1.45 ui-monospace,monospace;min-height:320px}code{font:12px ui-monospace,monospace;background:var(--bg);padding:1px 4px;border-radius:4px;word-break:break-all}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-bottom:12px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row input[name=command]{flex:1;min-width:260px}
+.b{font-size:12px;font-weight:600;padding:1px 6px;border-radius:10px;background:var(--bg)}.RUNNING{color:#1a7f37}.FATAL,.BACKOFF,.EXITED{color:#cf222e}.STARTING{color:#9a6700}
+pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:auto;max-height:460px;white-space:pre-wrap;margin:0}.err h2{color:#cf222e}.muted{color:var(--m)}.links{display:flex;flex-wrap:wrap;gap:6px 14px}
 </style></head><body>
-<header><h1>Git Apps</h1><?php if (!empty($_SESSION['auth'])): ?><form method="post" class="i"><input type="hidden" name="csrf" value="<?= $csrf ?>"><button name="action" value="logout">Log out</button></form><?php endif ?></header>
+<header><h1><a href="./">Git Apps</a></h1><?php if ($app): ?><span class="muted">/ <?= h($app) ?></span><?php endif ?>
+<nav><?php if ($authed): ?><a href="./"<?= !$app && !$page ? ' aria-current="page"' : '' ?>>Apps</a><a href="?page=supervisor"<?= $page === 'supervisor' ? ' aria-current="page"' : '' ?>>Supervisor</a><a href="?page=access"<?= $page === 'access' ? ' aria-current="page"' : '' ?>>Access</a><?php endif ?>
+<a href="<?= h($panel) ?>" target="_blank" rel="noopener">CloudPanel ↗</a>
+<?php if ($authed): ?><form method="post" class="i"><?= $hidden ?><button name="action" value="logout">Log out</button></form><?php endif ?></nav></header>
 <main>
-<?php if (empty($_SESSION['auth'])): ?>
-<section style="max-width:340px;margin:60px auto"><h2>Log in</h2><form method="post"><input type="hidden" name="csrf" value="<?= $csrf ?>">
+<?php if (!$authed): ?>
+<section style="max-width:340px;margin:60px auto"><h2>Log in</h2><form method="post"><?= $hidden ?>
 <label>Password<input type="password" name="password" required autofocus autocomplete="current-password"></label><p><button class="p" name="action" value="login">Log in</button></p></form></section>
-<?php else: [$lc, $lj] = cli(['list', '--json']); $projects = $lc === 0 ? (json_decode($lj, true) ?: []) : null; ?>
+<?php else:
+    [$lc, $lj] = cli(['list', '--json']);
+    $projects = [];
+    foreach ($lc === 0 ? (json_decode($lj, true) ?: []) : [] as $p) $projects[$p['name']] = $p;
+    $users = json_decode(cli(['users'])[1], true) ?: [];
+    $p = $projects[$app] ?? null;
+?>
 <?php if ($out): ?><section class="<?= $out['ok'] ? '' : 'err' ?>" role="status"><h2><?= h($out['title']) ?></h2><pre><?= h($out['text']) ?: '(no output)' ?></pre></section><?php endif ?>
-<section><h2>Apps</h2>
-<?php if ($projects === null): ?><pre><?= h($lj) ?></pre>
-<?php elseif (!$projects): ?><p class="muted">No apps yet. Add one below.</p>
-<?php else: ?><table><thead><tr><th>Name</th><th>Type</th><th>State</th><th>Domain / port</th><th>Branch</th><th>Actions</th></tr></thead><tbody>
-<?php foreach ($projects as $p): ?><tr>
-<td><strong><?= h($p['name']) ?></strong><br><small class="muted"><?= h($p['user']) ?> · <?= h($p['dir']) ?></small></td>
-<td><?= h($p['type'] ?? 'custom') ?></td><td class="s <?= h($p['state']) ?>"><?= h($p['state']) ?></td>
-<td><?= h($p['domain'] ?? '') ?><?= $p['port'] ? ' :' . (int)$p['port'] : '' ?></td><td><?= h($p['branch']) ?></td>
-<td><form method="post" class="i"><input type="hidden" name="csrf" value="<?= $csrf ?>"><input type="hidden" name="name" value="<?= h($p['name']) ?>">
-<button class="p" name="action" value="deploy">Deploy</button> <button name="action" value="restart">Restart</button> <button name="action" value="<?= $p['state'] === 'RUNNING' ? 'stop' : 'start' ?>"><?= $p['state'] === 'RUNNING' ? 'Stop' : 'Start' ?></button> <button name="action" value="logs">Logs</button> <button name="action" value="deploylog">Deploy log</button> <button name="action" value="hook">Webhook</button>
-<button name="action" value="remove" onclick="return confirm('Remove <?= h($p['name']) ?>? Code and CloudPanel site are kept.')">Remove</button></form></td></tr>
+<?php if ($lc !== 0): ?><section class="err"><h2>clp-git list failed</h2><pre><?= h($lj) ?></pre></section><?php endif ?>
+<datalist id="users"><?php foreach ($users as $u => $ds): ?><option value="<?= h($u) ?>"><?= h(implode(', ', $ds)) ?></option><?php endforeach ?></datalist>
+
+<?php if ($p):
+    $isGit = !empty($p['repo']);
+    $domain = $p['domain'] ?? ($users[$p['user']][0] ?? null);
+    $act = '?app=' . rawurlencode($p['name']);
+    $nameField = '<input type="hidden" name="name" value="' . h($p['name']) . '">';
+    $running = $p['state'] === 'RUNNING';
+    [, $env] = cli(['env', $p['name']]);
+    $bin = ($p['type'] ?? '') === 'laravel-rust' ? $p['cmd'] : null;
+    $quick = $bin ? ['Migrate' => "$bin migrate --force", 'Seed' => "$bin db:seed --force", 'Clear cache' => "$bin cache:clear", 'Routes' => "$bin route:list", 'Schedule' => "$bin schedule:list"] : [];
+?>
+<section><h2><?= h($p['name']) ?> <?= stateBadge($p['state']) ?></h2>
+<p class="muted"><?= h($p['type'] ?? 'custom') ?><?php if ($isGit): ?> · <code><?= h($p['repo']) ?></code> @ <?= h($p['branch']) ?><?php endif ?> · user <?= h($p['user']) ?> · <code><?= h($p['dir']) ?></code><?= $p['port'] ? ' · port ' . (int)$p['port'] : '' ?></p>
+<?php if ($domain): ?><div class="links"><a href="https://<?= h($domain) ?>" target="_blank" rel="noopener"><strong><?= h($domain) ?> ↗</strong></a>
+<?php foreach (PANEL_PAGES as $path => $label): ?><a href="<?= h("$panel/site/" . rawurlencode($domain) . "/$path") ?>" target="_blank" rel="noopener"><?= h($label) ?></a><?php endforeach ?></div><?php endif ?>
+<form method="post" action="<?= h($act) ?>" class="row" style="margin-top:12px"><?= $hidden . $nameField ?>
+<?php if ($isGit): ?><button class="p" name="action" value="deploy">Deploy</button><?php endif ?><button name="action" value="restart">Restart all</button>
+<button name="action" value="<?= $running ? 'stop' : 'start' ?>"><?= $running ? 'Stop all' : 'Start all' ?></button><button name="action" value="status">Status</button>
+<?php if ($isGit): ?><button name="action" value="deploylog">Deploy log</button><button name="action" value="hook">Webhook</button><?php endif ?>
+<button class="d" name="action" value="remove" onclick="return confirm('Remove <?= h($p['name']) ?>? Code, .env and the CloudPanel site are kept.')">Remove</button></form></section>
+
+<section><h2>Processes</h2><table><thead><tr><th>Process</th><th>Command</th><th>State</th><th></th></tr></thead><tbody>
+<?php foreach (['' => $p['cmd']] + ($p['procs'] ?? []) as $k => $c): $st = $k === '' ? $p['state'] : ($p['proc_states'][$k] ?? 'UNKNOWN'); ?>
+<tr><td><strong><?= $k === '' ? 'main' : h($k) ?></strong></td><td><code><?= h($c) ?></code></td><td><?= stateBadge($st) ?></td>
+<td><form method="post" action="<?= h($act) ?>" class="i"><?= $hidden . $nameField ?><input type="hidden" name="proc" value="<?= h($k) ?>">
+<button name="action" value="logs">Logs</button><?php if ($k !== ''): ?> <button class="d" name="action" value="proc_remove" onclick="return confirm('Remove process <?= h($k) ?>?')">Remove</button><?php endif ?></form></td></tr>
+<?php endforeach ?></tbody></table>
+<form method="post" action="<?= h($act) ?>" class="row" style="margin-top:12px"><?= $hidden . $nameField ?>
+<input name="proc" required pattern="[a-z0-9][a-z0-9\-]{0,19}" placeholder="process name, e.g. worker" aria-label="Process name" style="width:200px">
+<input name="command" required placeholder="command, e.g. <?= h($bin ? "$bin queue:work" : 'node worker.js') ?>" aria-label="Command">
+<button name="action" value="proc_set">Add / update process</button></form></section>
+
+<section><h2>Run command</h2><p class="muted">Runs once as <?= h($p['user']) ?> in <code><?= h($p['dir']) ?></code>, with Node and Rust loaded.</p>
+<?php if ($quick): ?><div class="row" style="margin-bottom:10px"><?php foreach ($quick as $label => $c): ?>
+<form method="post" action="<?= h($act) ?>" class="i"><?= $hidden . $nameField ?><input type="hidden" name="command" value="<?= h($c) ?>"><button name="action" value="run" title="<?= h($c) ?>"><?= h($label) ?></button></form>
+<?php endforeach ?></div><?php endif ?>
+<form method="post" action="<?= h($act) ?>" class="row"><?= $hidden . $nameField ?>
+<input name="command" required placeholder="<?= h($bin ? "$bin make:admin you@example.com" : 'npm run migrate') ?>" aria-label="Command">
+<button class="p" name="action" value="run">Run</button></form></section>
+
+<section><h2>Environment (.env)</h2><form method="post" action="<?= h($act) ?>"><?= $hidden . $nameField ?>
+<textarea name="env" spellcheck="false" aria-label=".env contents"><?= h($env) ?></textarea>
+<div class="row" style="margin-top:8px"><button class="p" name="action" value="env_save">Save</button>
+<label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" name="restart" checked> Restart all processes after saving</label></div></form></section>
+
+<?php elseif ($app): ?><section><p>No app named <?= h($app) ?>. <a href="./">Back</a></p></section>
+
+<?php elseif ($page === 'supervisor'): [$sc, $sj] = cli(['supervisor', '--json']); $progs = $sc === 0 ? (json_decode($sj, true) ?: []) : []; ?>
+<section><h2>Supervisor programs</h2>
+<form method="post" action="?page=supervisor" class="row" style="margin-bottom:12px"><?= $hidden ?><button name="action" value="sv_reload">Reload config (reread + update)</button>
+<span class="muted">Every program on this server. Programs named <code>clpgit-*</code> belong to the apps and services here.</span></form>
+<?php if ($sc !== 0): ?><pre><?= h($sj) ?></pre><?php elseif (!$progs): ?><p class="muted">Supervisor has no programs.</p><?php else: ?>
+<table><thead><tr><th>Program</th><th>State</th><th>Info</th><th></th></tr></thead><tbody>
+<?php foreach ($progs as $r): $own = preg_match('/^clpgit-([a-z0-9-]+)/', $r['program'], $m) ? $m[1] : null; ?>
+<tr><td><strong><?= h($r['program']) ?></strong><?php if ($own && isset($projects[$own])): ?><br><small><a href="?app=<?= h(rawurlencode($own)) ?>">manage <?= h($own) ?></a></small><?php endif ?></td>
+<td><?= stateBadge($r['state']) ?></td><td class="muted"><?= h($r['info']) ?></td>
+<td><form method="post" action="?page=supervisor" class="i"><?= $hidden ?><input type="hidden" name="action" value="sv"><input type="hidden" name="program" value="<?= h($r['program']) ?>">
+<?php foreach (['start' => 'Start', 'stop' => 'Stop', 'restart' => 'Restart', 'tail' => 'Log'] as $op => $label): ?><button name="op" value="<?= $op ?>"><?= $label ?></button> <?php endforeach ?></form></td></tr>
 <?php endforeach ?></tbody></table><?php endif ?></section>
 
-<section><h2>Add app</h2><form method="post"><input type="hidden" name="csrf" value="<?= $csrf ?>">
+<section><h2>Add service</h2><p class="muted">A long-running command that isn't a Git app, such as a worker, a bot or a tunnel. It runs as a site user and is restarted if it stops. After adding, manage it like an app: processes, .env, logs and commands.</p>
+<form method="post" action="?page=supervisor"><?= $hidden ?><div class="g">
+<label>Name<input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,39}" placeholder="my-worker"></label>
+<label>Site user<input name="user" required list="users" placeholder="john"></label>
+<label>Directory (default ~/services/&lt;name&gt;)<input name="dir" placeholder="/home/john/services/my-worker"></label>
+<label>Port (optional, exported as $PORT)<input name="port" type="number" min="1024" max="65535"></label></div>
+<div class="row"><input name="command" required placeholder="node worker.js" aria-label="Command"><button class="p" name="action" value="service_add">Add &amp; start</button></div></form></section>
+
+<?php elseif ($page === 'access'): [, $allow] = cli(['allow']); ?>
+<section><h2>Access (IP allowlist)</h2>
+<p>Your IP: <code><?= h($ip) ?></code></p>
+<p class="muted">Only these addresses can open this panel. Put one IP or CIDR per line; <code>#</code> starts a comment. An empty list means local only, through an SSH tunnel. Localhost is always allowed.
+The webhook endpoint <code>/hook.php</code> isn't covered, because GitHub/GitLab must reach it; every webhook request is signature-checked. You can't save a list that leaves out your own IP.</p>
+<form method="post" action="?page=access"><?= $hidden ?>
+<textarea name="allow" spellcheck="false" style="min-height:180px" aria-label="Allowed IPs" placeholder="203.0.113.7&#10;10.8.0.0/24  # VPN"><?= h($allow) ?></textarea>
+<p><button class="p" name="action" value="allow_save">Save</button></p></form></section>
+
+<?php else: ?>
+<section><h2>Apps &amp; services</h2>
+<?php if (!$projects): ?><p class="muted">No apps yet. Add one below.</p>
+<?php else: ?><table><thead><tr><th>Name</th><th>Type</th><th>Processes</th><th>Domain</th><th>Branch</th><th></th></tr></thead><tbody>
+<?php foreach ($projects as $p): $d = $p['domain'] ?? ($users[$p['user']][0] ?? null); ?><tr>
+<td><a href="?app=<?= h(rawurlencode($p['name'])) ?>"><strong><?= h($p['name']) ?></strong></a><br><small class="muted"><?= h($p['user']) ?> · <?= h($p['dir']) ?></small></td>
+<td><?= h($p['type'] ?? 'custom') ?></td>
+<td><?= stateBadge($p['state']) ?><?php foreach ($p['proc_states'] ?? [] as $k => $st): ?> <small><?= h($k) ?></small> <?= stateBadge($st) ?><?php endforeach ?></td>
+<td><?php if ($d): ?><a href="https://<?= h($d) ?>" target="_blank" rel="noopener"><?= h($d) ?></a> · <a href="<?= h("$panel/site/" . rawurlencode($d) . '/settings') ?>" target="_blank" rel="noopener">CloudPanel</a><?php endif ?><?= $p['port'] ? ' :' . (int)$p['port'] : '' ?></td>
+<td><?= h($p['branch'] ?? '') ?></td>
+<td><form method="post" class="i"><?= $hidden ?><input type="hidden" name="name" value="<?= h($p['name']) ?>"><?php if (!empty($p['repo'])): ?><button class="p" name="action" value="deploy">Deploy</button> <?php endif ?><button name="action" value="restart">Restart</button></form> <a href="?app=<?= h(rawurlencode($p['name'])) ?>">Manage</a></td></tr>
+<?php endforeach ?></tbody></table><?php endif ?></section>
+
+<section><h2>Add app</h2><form method="post"><?= $hidden ?>
+<datalist id="domains"><?php foreach ($users as $ds) foreach ($ds as $d): ?><option value="<?= h($d) ?>"><?php endforeach ?></datalist>
 <div class="g">
 <label>Name<input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,39}" placeholder="my-api"></label>
-<label>Type<select name="type"><option value="node">Node.js</option><option value="next">Next.js</option><option value="rust">Rust</option><option value="custom">Custom</option></select></label>
+<label>Type<select name="type"><option value="node">Node.js</option><option value="next">Next.js</option><option value="rust">Rust</option><option value="laravel-rust">Laravel for Rust</option><option value="custom">Custom</option></select></label>
 <label>Repository<input name="repo" required placeholder="git@github.com:org/repo.git"></label>
 <label>Branch<input name="branch" placeholder="main"></label>
-<label>Site user<input name="user" required placeholder="john"></label>
-<label>Port (app listens on $PORT)<input name="port" type="number" min="1024" max="65535" placeholder="3000"></label>
-<label>Domain (creates CloudPanel site)<input name="domain" placeholder="app.example.com"></label>
-<label>Node version (with domain)<select name="node"><option>22</option><option>20</option><option>18</option></select></label>
+<label>Site user (existing or new)<input name="user" required list="users" placeholder="john"></label>
+<label>Domain<input name="domain" list="domains" placeholder="app.example.com"></label>
+<label>Port (app listens on it)<input name="port" type="number" min="1024" max="65535" placeholder="3000"></label>
+<label>Node version (new site only)<select name="node"><option>22</option><option>20</option><option>18</option></select></label>
 </div>
 <div class="g"><label>Build command (blank = type default)<input name="build" placeholder="npm ci && npm run build"></label>
 <label>Start command (blank = type default)<input name="cmd" placeholder="npm start"></label>
 <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" name="nobuild"> Skip build step</label></div>
-<p class="muted">Private repo? Show the site user's deploy key below and add it to the repo first. For a new domain the user doesn't exist yet, so add once (that creates the site and the clone fails), get the key, then add again.</p>
-<button class="p" name="action" value="add">Add &amp; start</button></form></section>
+<p class="muted">An existing site user is used as is, and the code goes into their home. A new user with a domain gets a CloudPanel Node.js site proxied to the port.
+Private repo: for an existing user, show their deploy key below and add it to the repo first. For a new user, add once (that creates the site and the clone fails), get the key, then add again.
+The first build runs in the background: follow it with <em>Deploy log</em> on the app page.</p>
+<button class="p" name="action" value="add">Add &amp; deploy</button></form></section>
 
-<section><h2>Deploy key</h2><form method="post"><input type="hidden" name="csrf" value="<?= $csrf ?>"><div class="g"><label>Site user<input name="user" required></label></div>
+<section><h2>Deploy key</h2><form method="post" class="row"><?= $hidden ?><input name="user" required list="users" placeholder="site user" aria-label="Site user">
 <button name="action" value="key">Show / create key</button></form></section>
+<?php endif ?>
 <?php endif ?>
 </main></body></html>

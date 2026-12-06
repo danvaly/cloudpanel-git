@@ -1,57 +1,77 @@
 # clp-git
 
-Deploy Node.js, Next.js and Rust apps from Git on a CloudPanel v2 server and keep them running with supervisor.
+Deploy Node.js, Next.js, Rust and Laravel-for-Rust apps from Git on a CloudPanel v2 server, keep them running with supervisor, and manage them from a small web panel.
 
-CloudPanel has no plugin API, so this runs alongside it and uses `clpctl` to create sites (`site:add:nodejs` or `site:add:reverse-proxy`) and SSL.
+CloudPanel has no plugin API, so this runs alongside it. It uses `clpctl` to create sites (`site:add:nodejs`) and the UI links to each site's CloudPanel pages (settings, vhost, databases, security and so on).
 
 ## Install
 
 ```bash
 git clone https://github.com/danvaly/cloudpanel-git.git /root/clp-git && cd /root/clp-git
-CLP_GIT_DOMAIN=git.example.com ./install.sh   # or omit the domain and use an SSH tunnel
+CLP_GIT_DOMAIN=git.example.com CLP_GIT_ALLOW="203.0.113.7,10.8.0.0/24" ./install.sh
 ```
 
-## CLI (root)
+| Variable | Meaning |
+|---|---|
+| `CLP_GIT_DOMAIN` | Publish the UI through a CloudPanel reverse-proxy site with Let's Encrypt. Omit it to use an SSH tunnel only. |
+| `CLP_GIT_ALLOW` | IPs/CIDRs allowed to open the UI. Empty means local only (SSH tunnel). You can edit it later in the UI under **Access**. |
+| `CLP_PANEL_URL` | CloudPanel admin URL for the site links, e.g. `https://fi-ms02:8443`. Defaults to `https://$(hostname -f):8443`. |
+
+The UI password is printed once. To reset it: `rm /etc/clp-git/ui.passwd && ./install.sh`.
+
+**Access:** the allowlist covers the whole panel, including the login page. Only `/hook.php` stays reachable, because GitHub/GitLab must call it, and every webhook request is signature-checked. Behind the CloudPanel proxy, the client IP comes from `X-Real-IP`, which the proxy must set. The UI site's vhost needs `proxy_set_header X-Real-IP $remote_addr;`, otherwise a client could forge the header. `install.sh` warns if it can't find that line. A forged `X-Real-IP` that doesn't match the proxy-appended `X-Forwarded-For` is denied either way. Anyone with a shell on the server can reach the UI on localhost, so for them only the password applies.
+
+## Apps
 
 ```bash
-# New CloudPanel site + site user + app, proxied on app.example.com -> :3000
-clp-git add shop-web shop git@github.com:acme/web.git --type=next --port=3000 --domain=app.example.com
+# Next.js on a new CloudPanel site + site user, proxied app.example.com -> :3000
+clp-git add web shop git@github.com:acme/web.git --type=next --port=3000 --domain=app.example.com
 
-# Rust API on an existing site user (rustup is installed for that user if missing)
-clp-git add api shop https://github.com/acme/api.git --type=rust --port=8080 --cmd="./target/release/api"
-
-clp-git key shop          # deploy key for a private repo. For a new --domain user: run add, then key, then add again
-clp-git deploy shop-web   # git pull --ff-only, build, restart
-clp-git list | logs <name> | start|stop|restart|status <name> | remove <name>
+# Laravel for Rust app on an existing CloudPanel site user (no new site is created)
+clp-git add hopadeals hopadeals git@github.com:danvaly/hopadeals.git --type=laravel-rust --port=8010 --domain=www.hopadeals.eu
 ```
 
-| type   | build (default)                    | start (default)       |
-|--------|------------------------------------|-----------------------|
-| node   | `npm ci` (or `npm install`)        | `npm start`           |
-| next   | `npm ci && npm run build`          | `npm start`           |
-| rust   | `cargo build --release`            | `cargo run --release` |
-| custom | none                               | `--cmd` required      |
+| type | build (default) | processes (default) |
+|---|---|---|
+| `node` | `npm ci` (or `npm install`) | `npm start` |
+| `next` | `npm ci && npm run build` | `npm start` |
+| `rust` | `cargo build --release` | `cargo run --release` |
+| `laravel-rust` | `cargo build --release`, `npm ci && npm run build:ssr` (or `build`), sets `APP_KEY` if empty, `migrate --force` | `<bin>`, `<bin> queue:work`, `<bin> schedule:work`, `node bootstrap/ssr/app.js` (if SSR) |
+| `custom` | none | `--cmd` (required) |
 
-The app must listen on `$PORT` (set from `--port`). Commands run as the site user, with nvm and cargo loaded.
+- **Site users:** an existing site user is used as is. A new one with `--domain` gets a CloudPanel Node.js site, which also installs nvm/Node. Repos with a `Cargo.toml` get rustup for the site user if cargo is missing.
+- **Everything lives in the site user's home:** code, `.env` and build output go in `~/htdocs/<domain>` if that folder is free, else `~/apps/<name>`. Only the registry (`/etc/clp-git`), the supervisor config and the logs (`/var/log/clp-git`) are root-owned. That keeps a site user from making root run or write anything.
+- **laravel-rust first install:** a production `.env` is created from `.env.example`, with `APP_ENV`, `APP_DEBUG`, `APP_URL`, `SERVER_PORT` and `INERTIA_SSR` set. An existing `.env` is never touched.
+- **Private repo:** `clp-git key <user>`, then add the key to the repo as a deploy key. For a new site user: `add` (creates the site; the clone fails), `key`, then `add` again.
+
+```bash
+clp-git deploy <name> [--bg]                  # pull --ff-only, build, restart every process
+clp-git list | status <name> | start|stop|restart <name>
+clp-git logs <name> [lines] [--proc=queue | --deploy]
+clp-git proc <name> [<process> "<cmd>" | <process> --remove]   # extra processes
+clp-git run <name> "<cmd>"                    # one-off as the site user, e.g. migrate, make:admin
+clp-git env <name> [--set < file]             # read / replace .env
+clp-git remove <name>                         # keeps code, .env, logs and the CloudPanel site
+```
+
+## Services and supervisor
+
+```bash
+clp-git service bot shop "node bot.js" [--dir=/home/shop/bot] [--port=4000]   # no Git, runs as the site user
+clp-git supervisor [--json]                                       # every supervisor program on the server
+clp-git supervisor start|stop|restart|tail <program> | supervisor reload
+```
+
+The UI's **Supervisor** page shows every program, with start, stop, restart and log buttons. Services are managed like apps, with processes, `.env`, commands and logs, but they have no deploy or webhook.
 
 ## Auto-deploy on push
 
-`clp-git hook <name>` (or **Webhook** in the UI) prints the URL and a secret. Add it to the repo:
-- **GitHub, Gitea, Forgejo:** Settings → Webhooks. Payload URL as printed, content type `application/json`, secret as printed, push events.
-- **GitLab:** Settings → Webhooks. URL as printed, put the secret in *Secret token*, push events.
+`clp-git hook <name>` (or **Webhook** on the app page) prints the URL and a secret.
+- **GitHub, Gitea, Forgejo:** Settings → Webhooks, content type `application/json`, push events.
+- **GitLab:** put the secret in *Secret token*.
 
-Only pushes to the app's branch deploy. Concurrent pushes are queued, and the output goes to `clp-git logs <name> --deploy`.
-The UI must be reachable from the internet, so install with `CLP_GIT_DOMAIN`. The only public endpoint is `/hook.php`.
-
-## Layout
-
-- `/opt/clp-git/` holds the code (root-owned). `/usr/local/bin/clp-git` is the CLI.
-- `/etc/clp-git/projects.json` is the registry. `/etc/clp-git/run/<name>.sh` are the start scripts.
-- `/etc/supervisor/conf.d/clpgit-<name>.conf` holds the programs. `/var/log/clp-git/<name>.log` holds the logs.
-- The UI runs as the `clp-git` user on `127.0.0.1:8444`. Its only privilege is `sudo /opt/clp-git/clp-git`.
-
-`remove` never deletes code, logs or the CloudPanel site.
+Only pushes to the app's branch deploy. Concurrent pushes queue up. The output goes to `clp-git logs <name> --deploy`.
 
 ## Test
 
-`php tests/selftest.php`
+`php tests/selftest.php`. The laravel-rust shell checks need GNU sed, so on macOS run `docker run --rm -v "$PWD":/app -w /app php:8.3-cli php tests/selftest.php`.
