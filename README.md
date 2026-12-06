@@ -7,7 +7,7 @@ CloudPanel has no plugin API, so this runs alongside it and uses `clpctl` to cre
 ## Install
 
 ```bash
-git clone <this repo> /root/clp-git && cd /root/clp-git
+git clone https://github.com/danvaly/cloudpanel-git.git /root/clp-git && cd /root/clp-git
 CLP_GIT_DOMAIN=git.example.com ./install.sh   # or omit the domain and use an SSH tunnel
 ```
 
