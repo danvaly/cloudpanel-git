@@ -251,10 +251,7 @@ function cmdAdd(array $pos, array $o): void {
             throw new Fail($e->getMessage() . (str_starts_with($p['repo'], 'https://') ? '' : "\nPrivate repo? Run `clp-git key $user`, add the key to the repo, then rerun this add."));
         }
     }
-    if (userRead($user, "{$p['dir']}/Cargo.toml") !== '' && !is_file("$home/.cargo/bin/cargo")) {
-        // shortcut: installs the stable toolchain from rustup.rs; pin a version here if builds must be reproducible
-        asUser($user, ['bash', '-c', 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal']);
-    }
+    ensureToolchains($p);
     if ($type === 'laravel-rust') $p = laravelRust($p, $o);
 
     $all[$name] = $p;
@@ -323,6 +320,24 @@ function cmdEnv(string $name, bool $set): void {
     echo "Saved $path (" . strlen($body) . " bytes). Restart the app to apply.\n";
 }
 
+/**
+ * Per-user toolchains, installed as the site user when the repo needs them and they're missing:
+ * rustup for a Cargo.toml, nvm + LTS Node for a package.json. The system's /usr/bin/node is ignored
+ * because distro Node/npm are usually too old (e.g. Debian's npm 9 can't parse `npm:` alias overrides).
+ */
+function ensureToolchains(array $p): void {
+    $home = "/home/{$p['user']}";
+    if (userRead($p['user'], "{$p['dir']}/Cargo.toml") !== '' && !is_file("$home/.cargo/bin/cargo")) {
+        // shortcut: installs the stable toolchain from rustup.rs; pin a version here if builds must be reproducible
+        asUser($p['user'], ['bash', '-c', 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal']);
+    }
+    if (userRead($p['user'], "{$p['dir']}/package.json") !== '' && !is_file("$home/.nvm/nvm.sh")) {
+        // shortcut: pinned nvm release + current LTS Node; bump NVM version here when a newer release is needed
+        asUser($p['user'], ['bash', '-c', 'curl --proto =https --tlsv1.2 -fsS https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash'
+            . ' && . "$HOME/.nvm/nvm.sh" && nvm install --lts && nvm alias default "lts/*"']);
+    }
+}
+
 /** Fill APP_KEY from `<bin> key:generate --show` when it is empty. GNU sed (-i without suffix). */
 function keygenScript(string $bin): string {
     return "if grep -q '^APP_KEY=\$' .env; then k=\$($bin key:generate --show) && case \"\$k\" in base64:*) sed -i \"s|^APP_KEY=.*|APP_KEY=\$k|\" .env;; *) echo 'unexpected key:generate output' >&2; false;; esac; fi";
@@ -362,6 +377,7 @@ function cmdDeploy(string $name): void {
     flock($lock, LOCK_EX);
     echo '== deploy ' . date('c') . "\n";
     asUser($p['user'], ['git', '-C', $p['dir'], 'pull', '--ff-only', 'origin', $p['branch']]);
+    ensureToolchains($p);
     if ($p['build']) asUserShell($p, $p['build']);
     sh(['supervisorctl', 'update']); // starts programs on first deploy, applies process changes
     sh(array_merge(['supervisorctl', 'restart'], supervisorNames($p)));
@@ -516,7 +532,7 @@ usage: clp-git <command>
                                                existing site user: used as is, no site is created
       [--cmd="npm start"] [--build="npm ci"] [--branch=main] [--dir=...]
       dir defaults to /home/<user>/htdocs/<domain> if free, else /home/<user>/apps/<name>
-      repos with a Cargo.toml get rustup installed for the site user if cargo is missing
+      the site user gets rustup (Cargo.toml) and nvm + LTS Node (package.json) if missing; checked on every deploy
       --bg runs the first build/deploy in the background (UI uses this; Rust builds are slow)
       defaults: node  build=npm ci              cmd=npm start
                 next  build=npm ci && npm run build  cmd=npm start   (next start reads $PORT)

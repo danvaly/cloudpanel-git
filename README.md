@@ -39,7 +39,7 @@ clp-git add hopadeals hopadeals git@github.com:danvaly/hopadeals.git --type=lara
 | `laravel-rust` | `cargo build --release`, `npm ci && npm run build:ssr` (or `build`), sets `APP_KEY` if empty, `migrate --force` | `<bin>`, `<bin> queue:work`, `<bin> schedule:work`, `node bootstrap/ssr/app.js` (if SSR) |
 | `custom` | none | `--cmd` (required) |
 
-- **Site users:** an existing site user is used as is. A new one with `--domain` gets a CloudPanel Node.js site, which also installs nvm/Node. Repos with a `Cargo.toml` get rustup for the site user if cargo is missing.
+- **Site users:** an existing site user is used as is. A new one with `--domain` gets a CloudPanel Node.js site, which also installs nvm/Node. On every `add` and `deploy`, the site user gets rustup (if the repo has a `Cargo.toml`) and nvm with LTS Node (if it has a `package.json`) when they're missing. The system's `/usr/bin/node` is never used, because distro packages are usually too old.
 - **Everything lives in the site user's home:** code, `.env` and build output go in `~/htdocs/<domain>` if that folder is free, else `~/apps/<name>`. Only the registry (`/etc/clp-git`), the supervisor config and the logs (`/var/log/clp-git`) are root-owned. That keeps a site user from making root run or write anything.
 - **laravel-rust first install:** a production `.env` is created from `.env.example`, with `APP_ENV`, `APP_DEBUG`, `APP_URL`, `SERVER_PORT` and `INERTIA_SSR` set. An existing `.env` is never touched.
 - **Private repo:** `clp-git key <user>`, then add the key to the repo as a deploy key. For a new site user: `add` (creates the site; the clone fails), `key`, then `add` again.

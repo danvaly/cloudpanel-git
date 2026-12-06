@@ -36,6 +36,16 @@ function cli(array $args, ?string $stdin = null): array {
     return [proc_close($p), $out];
 }
 
+/** For JSON commands: stderr kept apart (sudo/PHP warnings must not corrupt the JSON). @return array{?array,string} */
+function cliJson(array $args): array {
+    $p = proc_open(array_merge(['timeout', '60', 'sudo', '-n', CLI], $args), [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, '/');
+    $out = (string)stream_get_contents($pipes[1]);
+    $err = (string)stream_get_contents($pipes[2]);
+    $code = proc_close($p);
+    $data = $code === 0 ? json_decode($out, true) : null;
+    return [is_array($data) ? $data : null, trim("exit $code\n$err\n$out")];
+}
+
 function stateBadge(string $s): string { return '<span class="b ' . h($s) . '">' . h($s) . '</span>'; }
 
 $app = is_string($_GET['app'] ?? null) ? $_GET['app'] : '';
@@ -121,14 +131,14 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 <section style="max-width:340px;margin:60px auto"><h2>Log in</h2><form method="post"><?= $hidden ?>
 <label>Password<input type="password" name="password" required autofocus autocomplete="current-password"></label><p><button class="p" name="action" value="login">Log in</button></p></form></section>
 <?php else:
-    [$lc, $lj] = cli(['list', '--json']);
+    [$list, $listErr] = cliJson(['list', '--json']);
     $projects = [];
-    foreach ($lc === 0 ? (json_decode($lj, true) ?: []) : [] as $p) $projects[$p['name']] = $p;
-    $users = json_decode(cli(['users'])[1], true) ?: [];
+    foreach ($list ?? [] as $p) $projects[$p['name']] = $p;
+    $users = cliJson(['users'])[0] ?? [];
     $p = $projects[$app] ?? null;
 ?>
 <?php if ($out): ?><section class="<?= $out['ok'] ? '' : 'err' ?>" role="status"><h2><?= h($out['title']) ?></h2><pre><?= h($out['text']) ?: '(no output)' ?></pre></section><?php endif ?>
-<?php if ($lc !== 0): ?><section class="err"><h2>clp-git list failed</h2><pre><?= h($lj) ?></pre></section><?php endif ?>
+<?php if ($list === null): ?><section class="err"><h2>Could not load apps (clp-git list --json)</h2><pre><?= h($listErr) ?></pre></section><?php endif ?>
 <datalist id="users"><?php foreach ($users as $u => $ds): ?><option value="<?= h($u) ?>"><?= h(implode(', ', $ds)) ?></option><?php endforeach ?></datalist>
 
 <?php if ($p):
@@ -177,11 +187,11 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 
 <?php elseif ($app): ?><section><p>No app named <?= h($app) ?>. <a href="./">Back</a></p></section>
 
-<?php elseif ($page === 'supervisor'): [$sc, $sj] = cli(['supervisor', '--json']); $progs = $sc === 0 ? (json_decode($sj, true) ?: []) : []; ?>
+<?php elseif ($page === 'supervisor'): [$progs, $sj] = cliJson(['supervisor', '--json']); ?>
 <section><h2>Supervisor programs</h2>
 <form method="post" action="?page=supervisor" class="row" style="margin-bottom:12px"><?= $hidden ?><button name="action" value="sv_reload">Reload config (reread + update)</button>
 <span class="muted">Every program on this server. Programs named <code>clpgit-*</code> belong to the apps and services here.</span></form>
-<?php if ($sc !== 0): ?><pre><?= h($sj) ?></pre><?php elseif (!$progs): ?><p class="muted">Supervisor has no programs.</p><?php else: ?>
+<?php if ($progs === null): ?><pre><?= h($sj) ?></pre><?php elseif (!$progs): ?><p class="muted">Supervisor has no programs.</p><?php else: ?>
 <table><thead><tr><th>Program</th><th>State</th><th>Info</th><th></th></tr></thead><tbody>
 <?php foreach ($progs as $r): $own = preg_match('/^clpgit-([a-z0-9-]+)/', $r['program'], $m) ? $m[1] : null; ?>
 <tr><td><strong><?= h($r['program']) ?></strong><?php if ($own && isset($projects[$own])): ?><br><small><a href="?app=<?= h(rawurlencode($own)) ?>">manage <?= h($own) ?></a></small><?php endif ?></td>
