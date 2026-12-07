@@ -429,7 +429,7 @@ function cmdSupervisor(array $pos, bool $json, bool $follow = false): void {
         return;
     }
     if ($action === 'reload') { sh(['supervisorctl', 'reread']); sh(['supervisorctl', 'update']); return; }
-    if (!in_array($action, ['start', 'stop', 'restart', 'tail'], true)) throw new Fail('usage: supervisor [--json] | supervisor start|stop|restart|tail <program> | supervisor reload');
+    if (!in_array($action, ['start', 'stop', 'restart', 'tail', 'clear'], true)) throw new Fail('usage: supervisor [--json] | supervisor start|stop|restart|tail|clear <program> | supervisor reload');
     if (!preg_match('/^[A-Za-z0-9_.:-]{1,100}$/D', (string)$prog) || !isset(supervisorAll()[$prog])) throw new Fail("unknown supervisor program '$prog'");
     sh($action === 'tail' ? ['supervisorctl', 'tail', ...($follow ? ['-f'] : ['-16000']), $prog] : ['supervisorctl', $action, $prog]);
 }
@@ -441,6 +441,17 @@ function cmdAllow(bool $set): void {
     try { parseAllow($text); } catch (InvalidArgumentException $e) { throw new Fail($e->getMessage()); }
     writeFile(ALLOW_FILE, rtrim($text) . "\n", 0644);
     echo "Saved UI allowlist.\n";
+}
+
+function cmdLogs(string $name, array $pos, array $o): void {
+    $f = LOG_DIR . '/' . project($name)['name'] . (in_array('--deploy', $pos, true) ? '.deploy' : (isset($o['proc']) ? '_' . vProc($o['proc']) : '')) . '.log';
+    if (in_array('--clear', $pos, true)) {
+        // truncate in place: supervisor appends to the open file, and tail -F notices the truncation
+        if (is_file($f) && file_put_contents($f, '') === false) throw new Fail("cannot clear $f");
+        echo 'Cleared ' . basename($f) . "\n";
+        return;
+    }
+    sh(['tail', '-n', (string)max(1, min(5000, (int)(array_values(preg_grep('/^[0-9]+$/D', array_slice($pos, 1)))[0] ?? 200))), ...(in_array('--follow', $pos, true) ? ['-F'] : []), $f]);
 }
 
 function cmdProc(array $pos): void {
@@ -524,6 +535,98 @@ function cmdList(bool $json): void {
     }
 }
 
+// ---------- Cloudflare ----------
+
+const CF_TOKEN = ETC . '/cloudflare.token';
+const CF_SETTINGS = [
+    'devmode' => ['development_mode', ['on', 'off']],
+    'security' => ['security_level', ['essentially_off', 'low', 'medium', 'high', 'under_attack']],
+    'ssl' => ['ssl', ['off', 'flexible', 'full', 'strict']],
+    'https' => ['always_use_https', ['on', 'off']],
+];
+
+/** Cloudflare API call. The token stays in a root-only file and a request header, never in argv. */
+function cf(string $method, string $path, ?array $body = null, ?string $token = null): array {
+    $token ??= trim((string)@file_get_contents(CF_TOKEN));
+    if ($token === '') throw new Fail('no Cloudflare API token; set one with: clp-git cloudflare token --set');
+    $ctx = stream_context_create(['http' => [
+        'method' => $method, 'timeout' => 15, 'ignore_errors' => true, // ignore_errors: read Cloudflare's error body on 4xx
+        'header' => "Authorization: Bearer $token\r\nContent-Type: application/json\r\n",
+        'content' => $body === null ? '' : json_encode($body),
+    ]]);
+    $res = json_decode((string)@file_get_contents("https://api.cloudflare.com/client/v4$path", false, $ctx), true);
+    if (!is_array($res)) throw new Fail('Cloudflare API unreachable or returned non-JSON');
+    if (empty($res['success'])) throw new Fail('Cloudflare: ' . implode('; ', array_map(fn($e) => "{$e['message']} ({$e['code']})", $res['errors'] ?? [])));
+    return $res['result'] ?? [];
+}
+
+/** www.shop.co.uk -> [www.shop.co.uk, shop.co.uk, co.uk]; the first one that is a zone wins. */
+function zoneCandidates(string $domain): array {
+    $parts = explode('.', $domain);
+    return array_map(fn($i) => implode('.', array_slice($parts, $i)), range(0, count($parts) - 2));
+}
+
+/** Only domains of CloudPanel sites: the token may reach other zones on the account. */
+function cfSite(string $domain, ?array $sites = null): string {
+    vDomain($domain);
+    if (!in_array($domain, array_merge(...array_values($sites ?? siteUsers())), true)) throw new Fail("'$domain' is not a CloudPanel site");
+    return $domain;
+}
+
+function cfZone(string $domain): array {
+    foreach (zoneCandidates($domain) as $z) if ($r = cf('GET', '/zones?name=' . rawurlencode($z))) return $r[0];
+    throw new Fail("no Cloudflare zone for $domain in this token's account(s)");
+}
+
+/** Purge URLs must be on the site's own host. */
+function cfUrls(array $urls, string $domain): array {
+    foreach ($urls as $u) {
+        if (!preg_match('#^https?://([^/:?\#]+)(?::\d+)?(?:[/?\#]\S*)?$#D', $u, $m) || strtolower($m[1]) !== $domain) throw new Fail("purge URL must be http(s)://$domain/...: '$u'");
+    }
+    return $urls;
+}
+
+function cmdCloudflare(array $pos, bool $set, bool $json): void {
+    [$action, $domain] = $pos + [null, ''];
+    if ($action === 'token') {
+        if (!$set) { echo is_file(CF_TOKEN) ? "configured\n" : "not configured\n"; return; }
+        $t = trim((string)stream_get_contents(STDIN, 4096));
+        if ($t === '') { @unlink(CF_TOKEN); echo "Cloudflare token removed.\n"; return; }
+        if (!preg_match('/^[A-Za-z0-9_-]{20,200}$/D', $t)) throw new Fail('that does not look like a Cloudflare API token');
+        cf('GET', '/zones?per_page=1', null, $t); // check it works before saving
+        writeFile(CF_TOKEN, "$t\n", 0600);
+        echo "Cloudflare token saved.\n";
+        return;
+    }
+    if (!in_array($action, ['status', 'purge', ...array_keys(CF_SETTINGS)], true)) throw new Fail('usage: cloudflare token [--set] | cloudflare status|purge|devmode|security|ssl|https <domain> ...');
+    $zone = cfZone(cfSite((string)$domain));
+    $zid = rawurlencode($zone['id']);
+    $args = array_slice($pos, 2);
+    if ($action === 'status') {
+        $s = array_column(cf('GET', "/zones/$zid/settings"), null, 'id');
+        $dns = array_map(fn($r) => ['type' => $r['type'], 'content' => $r['content'], 'proxied' => $r['proxied'] ?? false],
+            cf('GET', "/zones/$zid/dns_records?name=" . rawurlencode($domain)));
+        $out = ['domain' => $domain, 'zone' => $zone['name'], 'zone_status' => $zone['status'], 'plan' => $zone['plan']['name'] ?? '', 'dns' => $dns,
+            'devmode_remaining' => $s['development_mode']['time_remaining'] ?? 0];
+        foreach (CF_SETTINGS as $k => [$id]) $out[$k] = $s[$id]['value'] ?? null;
+        echo $json ? json_encode($out, JSON_UNESCAPED_SLASHES) . "\n" : print_r($out, true);
+        return;
+    }
+    if ($action === 'purge') {
+        // purge <domain>: this hostname; purge <domain> --all: the whole zone; purge <domain> <url>...: those URLs
+        if ($args === []) { cf('POST', "/zones/$zid/purge_cache", ['hosts' => [$domain]]); echo "Purged cache for $domain\n"; return; }
+        if ($args === ['--all']) { cf('POST', "/zones/$zid/purge_cache", ['purge_everything' => true]); echo "Purged everything in zone {$zone['name']}\n"; return; }
+        foreach (array_chunk(cfUrls($args, $domain), 30) as $c) cf('POST', "/zones/$zid/purge_cache", ['files' => $c]); // 30 URLs per request on all plans
+        echo 'Purged ' . count($args) . " URL(s)\n";
+        return;
+    }
+    [$id, $allowed] = CF_SETTINGS[$action];
+    $v = $args[0] ?? '';
+    if (!in_array($v, $allowed, true)) throw new Fail("usage: cloudflare $action <domain> " . implode('|', $allowed));
+    cf('PATCH', "/zones/$zid/settings/$id", ['value' => $v]);
+    echo "$id = $v (zone {$zone['name']})\n";
+}
+
 const USAGE = <<<'TXT'
 usage: clp-git <command>
   list [--json]
@@ -547,16 +650,24 @@ usage: clp-git <command>
   service <name> <site-user> "<command>" [--dir=...] [--port=]   standalone service (no Git),
                              managed with start/stop/proc/env/run/logs/remove like an app
   supervisor [--json]        all supervisor programs on the server
-  supervisor start|stop|restart|tail <program> [--follow] | supervisor reload
+  supervisor start|stop|restart|tail|clear <program> [--follow] | supervisor reload   clear empties its log
   allow [--set]              print, or replace from stdin, the UI IP allowlist (IP/CIDR per line)
   env <name> [--set]         print .env, or replace it with stdin (written as the site user)
   users                      site users and their CloudPanel domains (JSON)
   run <name> "<command>"     run a one-off command as the site user in the app dir (e.g. make:admin)
-  logs <name> [lines] [--deploy | --proc=<process>] [--follow]   --follow streams new lines (tail -F)
+  logs <name> [lines] [--deploy | --proc=<process>] [--follow | --clear]   --follow streams new lines (tail -F), --clear empties the log
   hook <name>                webhook URL + secret (created on first call)
   webhook <name> --sig=|--token=   internal: called by hook.php, payload on stdin
   remove <name>              stop and unregister (keeps code and log)
   key <site-user>            create/show the user's SSH deploy key
+  cloudflare token [--set]   show whether an API token is set, or replace it from stdin (empty removes it)
+  cloudflare status <domain> [--json]            zone, plan, DNS proxy state and settings
+  cloudflare purge <domain> [--all | <url>...]   purge this hostname, the whole zone, or URLs
+  cloudflare devmode <domain> on|off             (zone-wide, expires after 3h)
+  cloudflare security <domain> essentially_off|low|medium|high|under_attack   (zone-wide)
+  cloudflare ssl <domain> off|flexible|full|strict   (zone-wide)
+  cloudflare https <domain> on|off               Always Use HTTPS (zone-wide)
+      <domain> must be a CloudPanel site
 
 TXT;
 
@@ -565,7 +676,7 @@ function main(array $argv): int {
     $cmd = array_shift($pos);
     $arg = $pos[0] ?? '';
     try {
-        if (!in_array($cmd, ['list', 'add', 'deploy', 'start', 'stop', 'restart', 'status', 'logs', 'remove', 'key', 'hook', 'webhook', 'proc', 'run', 'env', 'users', 'service', 'supervisor', 'allow'], true)) { echo USAGE; return $cmd === null || $cmd === 'help' ? 0 : 1; }
+        if (!in_array($cmd, ['list', 'add', 'deploy', 'start', 'stop', 'restart', 'status', 'logs', 'remove', 'key', 'hook', 'webhook', 'proc', 'run', 'env', 'users', 'service', 'supervisor', 'allow', 'cloudflare'], true)) { echo USAGE; return $cmd === null || $cmd === 'help' ? 0 : 1; }
         if (posix_geteuid() !== 0) throw new Fail('must run as root');
         foreach ([ETC => 0711, RUN_DIR => 0755, LOG_DIR => 0755] as $d => $m) is_dir($d) || mkdir($d, $m, true);
         match ($cmd) {
@@ -574,8 +685,7 @@ function main(array $argv): int {
             'deploy' => in_array('--bg', $pos, true) ? queueDeploy(project($arg)['name']) : cmdDeploy($arg),
             'start', 'stop', 'restart' => sh(array_merge(['supervisorctl', $cmd], supervisorNames(project($arg)))),
             'status' => passthru('supervisorctl status ' . implode(' ', array_map('escapeshellarg', supervisorNames(project($arg))))),
-            'logs' => sh(['tail', '-n', (string)max(1, min(5000, (int)(array_values(preg_grep('/^[0-9]+$/D', array_slice($pos, 1)))[0] ?? 200))), ...(in_array('--follow', $pos, true) ? ['-F'] : []),
-                LOG_DIR . '/' . project($arg)['name'] . (in_array('--deploy', $pos, true) ? '.deploy' : (isset($o['proc']) ? '_' . vProc($o['proc']) : '')) . '.log']),
+            'logs' => cmdLogs($arg, $pos, $o),
             'proc' => cmdProc($pos),
             'service' => cmdService($pos, $o),
             'supervisor' => cmdSupervisor(array_values(array_diff($pos, ['--json', '--follow'])), in_array('--json', $pos, true), in_array('--follow', $pos, true)),
@@ -587,6 +697,7 @@ function main(array $argv): int {
             'webhook' => cmdWebhook($arg, $o),
             'remove' => cmdRemove($arg),
             'key' => cmdKey($arg),
+            'cloudflare' => cmdCloudflare(array_values(array_diff($pos, ['--set', '--json'])), in_array('--set', $pos, true), in_array('--json', $pos, true)),
         };
         return 0;
     } catch (Fail | JsonException $e) {

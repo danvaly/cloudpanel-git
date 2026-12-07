@@ -106,6 +106,16 @@ ok(clientIp(['REMOTE_ADDR' => '127.0.0.1', 'HTTP_X_FORWARDED_PROTO' => 'https'])
 ok(clientIp(['REMOTE_ADDR' => '198.51.100.2', 'HTTP_X_REAL_IP' => '127.0.0.1']) === '198.51.100.2', 'X-Real-IP ignored from non-proxy peer');
 ok(clientIp(['REMOTE_ADDR' => '127.0.0.1', 'HTTP_X_REAL_IP' => '10.0.0.1', 'HTTP_X_FORWARDED_FOR' => '10.0.0.1, 198.51.100.66']) === '', 'forged X-Real-IP disagrees with proxy-appended XFF -> denied');
 
+// Cloudflare: domain gate and purge-URL checks (no network)
+ok(zoneCandidates('www.shop.co.uk') === ['www.shop.co.uk', 'shop.co.uk', 'co.uk'] && zoneCandidates('a.com') === ['a.com'], 'zone candidates');
+$sites = ['shop' => ['shop.ro', 'www.shop.ro'], 'x' => []];
+ok(cfSite('www.shop.ro', $sites) === 'www.shop.ro', 'cloudpanel site accepted');
+foreach (['other.ro', 'Shop.ro', 'shop.ro;id'] as $d) rejects(fn() => cfSite($d, $sites), "cf domain $d");
+rejects(fn() => cfSite('a.com', []), 'no sites at all');
+ok(cfUrls(['https://shop.ro/', 'http://shop.ro/a.css?v=1', 'https://shop.ro:443/x'], 'shop.ro') !== [], 'purge urls ok');
+foreach (['https://evil.ro/', 'https://shop.ro.evil.ro/', 'https://evil.ro/?shop.ro', 'ftp://shop.ro/', 'https://user@shop.ro/', "https://shop.ro/\nx", 'shop.ro/x'] as $u) rejects(fn() => cfUrls([$u], 'shop.ro'), "purge url $u");
+rejects(fn() => cf('GET', '/zones', null, ''), 'no token');
+
 exec('rm -rf ' . escapeshellarg($home));
 unlink($passwd);
 echo $fails ? "$fails failure(s)\n" : "all passed\n";

@@ -74,6 +74,23 @@ The UI's **Supervisor** page shows every program, with start, stop, restart and 
 
 Only pushes to the app's branch deploy. Concurrent pushes queue up. The output goes to `clp-git logs <name> --deploy`.
 
+## Cloudflare
+
+The **Cloudflare** page (or `clp-git cloudflare ...`) manages the Cloudflare zone behind any CloudPanel site: purge the site's hostname, the whole zone or a list of URLs, and set development mode, security level (including *I'm Under Attack*), SSL/TLS mode and Always Use HTTPS. Each app page links to it.
+
+Create an API token in Cloudflare (My Profile › API Tokens) with **Zone: Read**, **Zone Settings: Edit**, **Cache Purge: Purge** and **DNS: Read** for your zones, then paste it into the page, or run `clp-git cloudflare token --set` and type it on stdin. It is stored in `/etc/clp-git/cloudflare.token` (root, 0600) and never passed on a command line. Only domains of CloudPanel sites can be managed.
+
+```bash
+clp-git cloudflare status www.example.com
+clp-git cloudflare purge www.example.com                 # this hostname
+clp-git cloudflare purge www.example.com https://www.example.com/build/app.css
+clp-git cloudflare purge www.example.com --all           # whole zone
+clp-git cloudflare security www.example.com under_attack
+clp-git cloudflare ssl www.example.com strict            # Flexible loops with CloudPanel's HTTPS redirect
+```
+
+Settings other than purge apply to the whole zone. Turning the orange-cloud proxy on or off is left to the Cloudflare dashboard, because a proxied site needs nginx to trust Cloudflare's IPs for real client addresses (and the clp-git UI's IP allowlist would see Cloudflare IPs).
+
 ## Test
 
 `php tests/selftest.php`. The laravel-rust shell checks need GNU sed, so on macOS run `docker run --rm -v "$PWD":/app -w /app php:8.3-cli php tests/selftest.php`.

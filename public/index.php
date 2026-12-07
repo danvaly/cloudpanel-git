@@ -46,6 +46,13 @@ function cliJson(array $args): array {
     return [is_array($data) ? $data : null, trim("exit $code\n$err\n$out")];
 }
 
+/** Card title with an "Add …" button on the right that shows/hides the add panel $id (hidden unless $open). */
+function cardHead(string $title, string $label, string $id, bool $open): string {
+    return '<div class="row" style="justify-content:space-between;margin-bottom:12px"><h2 style="margin:0">' . $title . '</h2>'
+        . '<button type="button" class="p" aria-controls="' . $id . '" aria-expanded="' . ($open ? 'true' : 'false') . '" onclick="const s=document.getElementById(\'' . $id
+        . '\');s.hidden=!s.hidden;this.setAttribute(\'aria-expanded\',!s.hidden);if(!s.hidden)s.querySelector(\'input:not([type=hidden]),select\')?.focus()">' . h($label) . '</button></div>';
+}
+
 function stateBadge(string $s): string { return '<span class="b ' . h($s) . '">' . h($s) . '</span>'; }
 
 /**
@@ -83,10 +90,10 @@ function streamLog(array $args): never {
 }
 
 /** Log viewer bound to a stream URL: follows the bottom unless the user scrolls up. */
-function logViewer(string $title, string $src, string $close): string {
+function logViewer(string $title, string $src, string $close, string $clear = ''): string {
     return '<section id="logview"><div class="row" style="justify-content:space-between"><h2 style="margin:0">' . h($title)
         . ' <small id="logstate" class="muted">connecting…</small></h2><span class="row"><label style="flex-direction:row;align-items:center;gap:6px">'
-        . '<input type="checkbox" id="logfollow" checked> Follow (stay at bottom)</label><a href="' . h($close) . '">Close</a></span></div>'
+        . '<input type="checkbox" id="logfollow" checked> Follow (stay at bottom)</label>' . $clear . '<a href="' . h($close) . '">Close</a></span></div>'
         . '<pre id="log" tabindex="0" aria-label="' . h($title) . '" style="height:60vh;max-height:none;margin-top:10px"></pre></section>'
         . '<script>(()=>{const pre=document.getElementById("log"),f=document.getElementById("logfollow"),st=document.getElementById("logstate");'
         . 'let lines=0,auto=false;const bottom=()=>{auto=true;pre.scrollTop=pre.scrollHeight;};'
@@ -99,14 +106,24 @@ function logViewer(string $title, string $src, string $close): string {
         . 'addEventListener("pagehide",()=>es.close());})();</script>';
 }
 
+/** CLI flags selecting an app log: main, deploy, or a process. */
+function logArgs(string $log): array { return match ($log) { 'main', '' => [], 'deploy' => ['--deploy'], default => ["--proc=$log"] }; }
+
+/** "Clear" button for the log viewer; posts back to the same page. */
+function clearButton(string $action, string $hiddenFields): string {
+    return '<form method="post" action="' . h($action) . '#logview" class="i">' . $hiddenFields
+        . '<button class="d" onclick="return confirm(\'Empty this log file?\')">Clear log</button></form>';
+}
+
 $app = is_string($_GET['app'] ?? null) ? $_GET['app'] : '';
 $page = is_string($_GET['page'] ?? null) ? $_GET['page'] : '';
 $log = is_string($_GET['log'] ?? null) ? $_GET['log'] : '';
+$cfDomain = is_string($_GET['domain'] ?? null) ? $_GET['domain'] : '';
 if (isset($_GET['stream']) && is_string($_GET['stream'])) {
     if (empty($_SESSION['auth'])) { http_response_code(403); exit; }
     streamLog($_GET['stream'] === 'program'
         ? ['supervisor', 'tail', $log, '--follow']
-        : array_merge(['logs', $app, '200', '--follow'], match ($log) { 'main', '' => [], 'deploy' => ['--deploy'], default => ["--proc=$log"] }));
+        : array_merge(['logs', $app, '200', '--follow'], logArgs($log)));
 }
 $out = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -134,13 +151,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'proc_remove' => ['proc', $n, $_POST['proc'] ?? '', '--remove'],
         'env_save' => ['env', $n, '--set'],
         'sv' => ['supervisor', $_POST['op'] ?? '', $_POST['program'] ?? ''],
+        'log_clear' => array_merge(['logs', $n, '--clear'], logArgs($log)),
         'sv_reload' => ['supervisor', 'reload'],
         'service_add' => array_merge(['service', $n, $_POST['user'] ?? '', $_POST['command'] ?? ''], $opt(['dir', 'port'])),
         'allow_save' => ['allow', '--set'],
+        'cf_token' => ['cloudflare', 'token', '--set'],
+        'cf_purge' => array_merge(['cloudflare', 'purge', $cfDomain], match ($_POST['scope'] ?? '') {
+            'zone' => ['--all'], 'urls' => preg_split('/\s+/', trim($_POST['urls'] ?? ''), -1, PREG_SPLIT_NO_EMPTY) ?: ['(no URLs given)'], default => [] }),
+        'cf_set' => in_array($_POST['setting'] ?? '', ['devmode', 'security', 'ssl', 'https'], true) ? ['cloudflare', $_POST['setting'], $cfDomain, $_POST['value'] ?? ''] : null,
         'add' => array_merge(['add', $n, $_POST['user'] ?? '', $_POST['repo'] ?? '', '--bg'], $opt(['type', 'port', 'domain', 'node', 'branch', 'cmd', 'build']),
             isset($_POST['nobuild']) ? ['--build='] : []),
         default => null,
     };
+    if ($a === 'cf_token') $stdin = $_POST['token'] ?? '';
     if ($a === 'env_save') $stdin = str_replace("\r\n", "\n", $_POST['env'] ?? ''); // browsers submit CRLF
     if ($a === 'allow_save') {
         $stdin = str_replace("\r\n", "\n", $_POST['allow'] ?? '');
@@ -152,12 +175,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         [$code, $text] = cli($args, $stdin);
         if ($a === 'env_save' && !$code && isset($_POST['restart'])) { [$code, $more] = cli(['restart', $n]); $text .= $more; }
         $text = str_replace('<clp-git UI domain>', $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? '<clp-git UI domain>', $text);
-        $out = ['title' => trim("$a $n " . ($_POST['op'] ?? '') . ' ' . ($_POST['program'] ?? '')) . ($code ? " (failed, exit $code)" : ''), 'text' => $text, 'ok' => !$code];
+        $out = ['title' => trim("$a $n $cfDomain " . ($_POST['op'] ?? '') . ' ' . ($_POST['program'] ?? '')) . ($code ? " (failed, exit $code)" : ''), 'text' => $text, 'ok' => !$code];
         if (in_array($a, ['add', 'service_add'], true) && !$code) $app = $n;
         if ($a === 'remove' && !$code) $app = '';
         if ($a === 'deploy' && !$code) $log = 'deploy'; // watch the background deploy live
     }
 }
+$addOpen = $out && !$out['ok'] && in_array($a ?? '', ['add', 'key', 'service_add'], true);
 $csrf = h($_SESSION['csrf']);
 $hidden = '<input type="hidden" name="csrf" value="' . $csrf . '">';
 $authed = !empty($_SESSION['auth']);
@@ -180,7 +204,7 @@ textarea{width:100%;font:13px/1.45 ui-monospace,monospace;min-height:320px}code{
 pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:auto;max-height:460px;white-space:pre-wrap;margin:0}.err h2{color:#cf222e}.muted{color:var(--m)}.links{display:flex;flex-wrap:wrap;gap:6px 14px}
 </style></head><body>
 <header><h1><a href="./">Git Apps</a></h1><?php if ($app): ?><span class="muted">/ <?= h($app) ?></span><?php endif ?>
-<nav><?php if ($authed): ?><a href="./"<?= !$app && !$page ? ' aria-current="page"' : '' ?>>Apps</a><a href="?page=supervisor"<?= $page === 'supervisor' ? ' aria-current="page"' : '' ?>>Supervisor</a><a href="?page=access"<?= $page === 'access' ? ' aria-current="page"' : '' ?>>Access</a><?php endif ?>
+<nav><?php if ($authed): ?><a href="./"<?= !$app && !$page ? ' aria-current="page"' : '' ?>>Apps</a><a href="?page=supervisor"<?= $page === 'supervisor' ? ' aria-current="page"' : '' ?>>Supervisor</a><a href="?page=cloudflare"<?= $page === 'cloudflare' ? ' aria-current="page"' : '' ?>>Cloudflare</a><a href="?page=access"<?= $page === 'access' ? ' aria-current="page"' : '' ?>>Access</a><?php endif ?>
 <a href="<?= h($panel) ?>" target="_blank" rel="noopener">CloudPanel ↗</a>
 <?php if ($authed): ?><form method="post" class="i"><?= $hidden ?><button name="action" value="logout">Log out</button></form><?php endif ?></nav></header>
 <main>
@@ -211,13 +235,15 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 <section><h2><?= h($p['name']) ?> <?= stateBadge($p['state']) ?></h2>
 <p class="muted"><?= h($p['type'] ?? 'custom') ?><?php if ($isGit): ?> · <code><?= h($p['repo']) ?></code> @ <?= h($p['branch']) ?><?php endif ?> · user <?= h($p['user']) ?> · <code><?= h($p['dir']) ?></code><?= $p['port'] ? ' · port ' . (int)$p['port'] : '' ?></p>
 <?php if ($domain): ?><div class="links"><a href="https://<?= h($domain) ?>" target="_blank" rel="noopener"><strong><?= h($domain) ?> ↗</strong></a>
-<?php foreach (PANEL_PAGES as $path => $label): ?><a href="<?= h("$panel/site/" . rawurlencode($domain) . "/$path") ?>" target="_blank" rel="noopener"><?= h($label) ?></a><?php endforeach ?></div><?php endif ?>
+<?php foreach (PANEL_PAGES as $path => $label): ?><a href="<?= h("$panel/site/" . rawurlencode($domain) . "/$path") ?>" target="_blank" rel="noopener"><?= h($label) ?></a><?php endforeach ?>
+<a href="?page=cloudflare&amp;domain=<?= h(rawurlencode($domain)) ?>">Cloudflare</a></div><?php endif ?>
 <form method="post" action="<?= h($act) ?>" class="row" style="margin-top:12px"><?= $hidden . $nameField ?>
 <?php if ($isGit): ?><button class="p" name="action" value="deploy">Deploy</button><?php endif ?><button name="action" value="restart">Restart all</button>
 <button name="action" value="<?= $running ? 'stop' : 'start' ?>"><?= $running ? 'Stop all' : 'Start all' ?></button><button name="action" value="status">Status</button>
 <?php if ($isGit): ?><a href="<?= h("$act&log=deploy#logview") ?>">Deploy log</a> <button name="action" value="hook">Webhook</button><?php endif ?>
 <button class="d" name="action" value="remove" onclick="return confirm('Remove <?= h($p['name']) ?>? Code, .env and the CloudPanel site are kept.')">Remove</button></form></section>
-<?php if ($log !== ''): ?><?= logViewer(($log === 'deploy' ? 'Deploy log' : "Log: $log") . " · {$p['name']}", "$act&stream=app&log=" . rawurlencode($log), $act) ?><?php endif ?>
+<?php if ($log !== ''): ?><?= logViewer(($log === 'deploy' ? 'Deploy log' : "Log: $log") . " · {$p['name']}", "$act&stream=app&log=" . rawurlencode($log), $act,
+    clearButton("$act&log=" . rawurlencode($log), $hidden . $nameField . '<input type="hidden" name="action" value="log_clear">')) ?><?php endif ?>
 
 <section><h2>Processes</h2><table><thead><tr><th>Process</th><th>Command</th><th>State</th><th></th></tr></thead><tbody>
 <?php foreach (['' => $p['cmd']] + ($p['procs'] ?? []) as $k => $c): $st = $k === '' ? $p['state'] : ($p['proc_states'][$k] ?? 'UNKNOWN'); ?>
@@ -246,8 +272,9 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 <?php elseif ($app): ?><section><p>No app named <?= h($app) ?>. <a href="./">Back</a></p></section>
 
 <?php elseif ($page === 'supervisor'): [$progs, $sj] = cliJson(['supervisor', '--json']); ?>
-<?php if ($log !== ''): ?><?= logViewer("Log: $log", '?page=supervisor&stream=program&log=' . rawurlencode($log), '?page=supervisor') ?><?php endif ?>
-<section><h2>Supervisor programs</h2>
+<?php if ($log !== ''): ?><?= logViewer("Log: $log", '?page=supervisor&stream=program&log=' . rawurlencode($log), '?page=supervisor',
+    clearButton('?page=supervisor&log=' . rawurlencode($log), $hidden . '<input type="hidden" name="action" value="sv"><input type="hidden" name="op" value="clear"><input type="hidden" name="program" value="' . h($log) . '">')) ?><?php endif ?>
+<section><?= cardHead('Supervisor programs', 'Add service', 'add-service', $addOpen) ?>
 <form method="post" action="?page=supervisor" class="row" style="margin-bottom:12px"><?= $hidden ?><button name="action" value="sv_reload">Reload config (reread + update)</button>
 <span class="muted">Every program on this server. Programs named <code>clpgit-*</code> belong to the apps and services here.</span></form>
 <?php if ($progs === null): ?><pre><?= h($sj) ?></pre><?php elseif (!$progs): ?><p class="muted">Supervisor has no programs.</p><?php else: ?>
@@ -260,13 +287,52 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 <a href="?page=supervisor&amp;log=<?= h(rawurlencode($r['program'])) ?>#logview">Log</a></td></tr>
 <?php endforeach ?></tbody></table><?php endif ?></section>
 
-<section><h2>Add service</h2><p class="muted">A long-running command that isn't a Git app, such as a worker, a bot or a tunnel. It runs as a site user and is restarted if it stops. After adding, manage it like an app: processes, .env, logs and commands.</p>
+<section id="add-service"<?= $addOpen ? '' : ' hidden' ?>><h2>Add service</h2><p class="muted">A long-running command that isn't a Git app, such as a worker, a bot or a tunnel. It runs as a site user and is restarted if it stops. After adding, manage it like an app: processes, .env, logs and commands.</p>
 <form method="post" action="?page=supervisor"><?= $hidden ?><div class="g">
 <label>Name<input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,39}" placeholder="my-worker"></label>
 <label>Site user<input name="user" required list="users" placeholder="john"></label>
 <label>Directory (default ~/services/&lt;name&gt;)<input name="dir" placeholder="/home/john/services/my-worker"></label>
 <label>Port (optional, exported as $PORT)<input name="port" type="number" min="1024" max="65535"></label></div>
 <div class="row"><input name="command" required placeholder="node worker.js" aria-label="Command"><button class="p" name="action" value="service_add">Add &amp; start</button></div></form></section>
+
+<?php elseif ($page === 'cloudflare'):
+    [, $tok] = cli(['cloudflare', 'token']);
+    $hasToken = str_starts_with($tok, 'configured');
+    $cfAct = '?page=cloudflare' . ($cfDomain !== '' ? '&domain=' . rawurlencode($cfDomain) : '');
+    $cf = $cfErr = null;
+    if ($hasToken && $cfDomain !== '') [$cf, $cfErr] = cliJson(['cloudflare', 'status', $cfDomain, '--json']);
+    $choices = ['devmode' => ['Development mode', ['off' => 'Off', 'on' => 'On (bypass cache, 3h)']],
+        'security' => ['Security level', ['essentially_off' => 'Essentially off', 'low' => 'Low', 'medium' => 'Medium', 'high' => 'High', 'under_attack' => "I'm Under Attack"]],
+        'ssl' => ['SSL/TLS mode', ['strict' => 'Full (strict), recommended', 'full' => 'Full', 'flexible' => 'Flexible', 'off' => 'Off']],
+        'https' => ['Always Use HTTPS', ['on' => 'On', 'off' => 'Off']]];
+?>
+<section><h2>Cloudflare sites</h2>
+<?php if (!$hasToken): ?><p class="muted">Set an API token below first.</p><?php else: ?><div class="links">
+<?php foreach ($users as $ds) foreach ($ds as $d): ?><a href="?page=cloudflare&amp;domain=<?= h(rawurlencode($d)) ?>"<?= $d === $cfDomain ? ' aria-current="page"' : '' ?>><?= h($d) ?></a><?php endforeach ?></div><?php endif ?></section>
+<?php if ($cfErr !== null && $cf === null): ?><section class="err"><h2>Could not load <?= h($cfDomain) ?> from Cloudflare</h2><pre><?= h($cfErr) ?></pre></section><?php endif ?>
+<?php if ($cf): ?>
+<section><h2><?= h($cf['domain']) ?> <span class="muted">· zone <?= h($cf['zone']) ?> · <?= h($cf['zone_status']) ?> · <?= h($cf['plan']) ?></span></h2>
+<p class="muted">DNS: <?php foreach ($cf['dns'] as $r): ?><code><?= h("{$r['type']} {$r['content']}") ?></code> <?= $r['proxied'] ? '<strong>proxied</strong>' : 'DNS only' ?> &nbsp;<?php endforeach ?><?= $cf['dns'] ? '' : 'no record for this name' ?></p>
+<h2>Purge cache</h2>
+<form method="post" action="<?= h($cfAct) ?>" class="row"><?= $hidden ?><input type="hidden" name="action" value="cf_purge">
+<button class="p" name="scope" value="host">Purge <?= h($cf['domain']) ?></button>
+<button class="d" name="scope" value="zone" onclick="return confirm('Purge everything cached for every site in zone <?= h($cf['zone']) ?>?')">Purge entire zone</button></form>
+<form method="post" action="<?= h($cfAct) ?>" style="margin-top:10px"><?= $hidden ?><input type="hidden" name="action" value="cf_purge"><input type="hidden" name="scope" value="urls">
+<textarea name="urls" spellcheck="false" style="min-height:80px" aria-label="URLs to purge" placeholder="https://<?= h($cf['domain']) ?>/build/app.css&#10;https://<?= h($cf['domain']) ?>/"></textarea>
+<p><button>Purge these URLs</button> <span class="muted">One per line, on <?= h($cf['domain']) ?> only.</span></p></form></section>
+<section><h2>Settings <span class="muted">· apply to the whole zone <?= h($cf['zone']) ?></span></h2><table><tbody>
+<?php foreach ($choices as $k => [$label, $opts]): ?><tr><td><strong><?= h($label) ?></strong><?php if ($k === 'devmode' && $cf['devmode'] === 'on'): ?><br><small class="muted"><?= (int)ceil($cf['devmode_remaining'] / 60) ?> min left</small><?php endif ?>
+<?php if ($k === 'ssl'): ?><br><small class="muted">Flexible talks HTTP to this server, and CloudPanel redirects that to HTTPS: a redirect loop. Use Full (strict).</small><?php endif ?></td>
+<td><form method="post" action="<?= h($cfAct) ?>" class="row"><?= $hidden ?><input type="hidden" name="setting" value="<?= $k ?>">
+<select name="value" aria-label="<?= h($label) ?>"><?php foreach ($opts as $v => $t): ?><option value="<?= $v ?>"<?= $cf[$k] === $v ? ' selected' : '' ?>><?= h($t) ?></option><?php endforeach ?></select>
+<button name="action" value="cf_set">Save</button></form></td></tr>
+<?php endforeach ?></tbody></table></section>
+<?php endif ?>
+<section><h2>API token</h2><p>Status: <strong><?= $hasToken ? 'configured' : 'not set' ?></strong></p>
+<p class="muted">Create one at Cloudflare › My Profile › API Tokens with <em>Zone › Zone: Read</em>, <em>Zone › Zone Settings: Edit</em>, <em>Zone › Cache Purge: Purge</em> and <em>Zone › DNS: Read</em>, for the zones of the sites here.
+It is stored root-only on this server and never shown again. Only CloudPanel site domains can be managed. Saving an empty token removes it.</p>
+<form method="post" action="<?= h($cfAct) ?>" class="row"><?= $hidden ?><input type="password" name="token" autocomplete="off" placeholder="API token" aria-label="API token" style="min-width:320px">
+<button class="p" name="action" value="cf_token">Save token</button></form></section>
 
 <?php elseif ($page === 'access'): [, $allow] = cli(['allow']); ?>
 <section><h2>Access (IP allowlist)</h2>
@@ -278,8 +344,8 @@ The webhook endpoint <code>/hook.php</code> isn't covered, because GitHub/GitLab
 <p><button class="p" name="action" value="allow_save">Save</button></p></form></section>
 
 <?php else: ?>
-<section><h2>Apps &amp; services</h2>
-<?php if (!$projects): ?><p class="muted">No apps yet. Add one below.</p>
+<section><?= cardHead('Apps &amp; services', 'Add app', 'add-app', $addOpen || !$projects) ?>
+<?php if (!$projects): ?><p class="muted">No apps yet. Use <em>Add app</em> to create one.</p>
 <?php else: ?><table><thead><tr><th>Name</th><th>Type</th><th>Processes</th><th>Domain</th><th>Branch</th><th></th></tr></thead><tbody>
 <?php foreach ($projects as $p): $d = $p['domain'] ?? ($users[$p['user']][0] ?? null); ?><tr>
 <td><a href="?app=<?= h(rawurlencode($p['name'])) ?>"><strong><?= h($p['name']) ?></strong></a><br><small class="muted"><?= h($p['user']) ?> · <?= h($p['dir']) ?></small></td>
@@ -290,7 +356,7 @@ The webhook endpoint <code>/hook.php</code> isn't covered, because GitHub/GitLab
 <td><form method="post" class="i"><?= $hidden ?><input type="hidden" name="name" value="<?= h($p['name']) ?>"><?php if (!empty($p['repo'])): ?><button class="p" name="action" value="deploy">Deploy</button> <?php endif ?><button name="action" value="restart">Restart</button></form> <a href="?app=<?= h(rawurlencode($p['name'])) ?>">Manage</a></td></tr>
 <?php endforeach ?></tbody></table><?php endif ?></section>
 
-<section><h2>Add app</h2><form method="post"><?= $hidden ?>
+<div id="add-app"<?= $addOpen || !$projects ? '' : ' hidden' ?>><section><h2>Add app</h2><form method="post"><?= $hidden ?>
 <datalist id="domains"><?php foreach ($users as $ds) foreach ($ds as $d): ?><option value="<?= h($d) ?>"><?php endforeach ?></datalist>
 <div class="g">
 <label>Name<input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,39}" placeholder="my-api"></label>
@@ -311,7 +377,7 @@ The first build runs in the background: follow it with <em>Deploy log</em> on th
 <button class="p" name="action" value="add">Add &amp; deploy</button></form></section>
 
 <section><h2>Deploy key</h2><form method="post" class="row"><?= $hidden ?><input name="user" required list="users" placeholder="site user" aria-label="Site user">
-<button name="action" value="key">Show / create key</button></form></section>
+<button name="action" value="key">Show / create key</button></form></section></div>
 <?php endif ?>
 <?php endif ?>
 </main></body></html>
