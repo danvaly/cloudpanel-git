@@ -93,7 +93,7 @@ function streamLog(array $args): never {
 function logViewer(string $title, string $src, string $close, string $clear = ''): string {
     return '<section id="logview"><div class="row" style="justify-content:space-between"><h2 style="margin:0">' . h($title)
         . ' <small id="logstate" class="muted">connecting…</small></h2><span class="row"><label style="flex-direction:row;align-items:center;gap:6px">'
-        . '<input type="checkbox" id="logfollow" checked> Follow (stay at bottom)</label>' . $clear . '<a href="' . h($close) . '">Close</a></span></div>'
+        . '<input type="checkbox" id="logfollow" checked> Follow (stay at bottom)</label>' . $clear . '<a class="btn" href="' . h($close) . '">Close</a></span></div>'
         . '<pre id="log" tabindex="0" aria-label="' . h($title) . '" style="height:60vh;max-height:none;margin-top:10px"></pre></section>'
         . '<script>(()=>{const pre=document.getElementById("log"),f=document.getElementById("logfollow"),st=document.getElementById("logstate");'
         . 'let lines=0,auto=false;const bottom=()=>{auto=true;pre.scrollTop=pre.scrollHeight;};'
@@ -189,19 +189,44 @@ $authed = !empty($_SESSION['auth']);
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title><?= $app ? h($app) . ' · ' : ($page ? h(ucfirst($page)) . ' · ' : '') ?>Git Apps · CloudPanel</title>
 <style>
-:root{--b:#1f6feb;--bg:#f6f8fa;--bd:#d0d7de;--t:#1f2328;--m:#59636e}
-*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--t)}
-header{background:#fff;border-bottom:1px solid var(--bd);padding:12px 24px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}header nav{margin-left:auto;display:flex;gap:14px;align-items:center}
-header nav a[aria-current]{font-weight:600;color:var(--t);text-decoration:none}
-a{color:var(--b)}main{max-width:1150px;margin:24px auto;padding:0 16px}section{background:#fff;border:1px solid var(--bd);border-radius:8px;padding:16px;margin-bottom:20px}
-h1{font-size:18px;margin:0}h1 a{color:inherit;text-decoration:none}h2{font-size:15px;margin:0 0 12px}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px;border-top:1px solid var(--bd);vertical-align:middle}th{border:0;color:var(--m);font-weight:500}
-button{font:inherit;padding:4px 10px;border:1px solid var(--bd);border-radius:6px;background:#fff;cursor:pointer}button.p{background:var(--b);border-color:var(--b);color:#fff}button.d{color:#cf222e}
-button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid var(--b);outline-offset:1px}
-form.i{display:inline}label{display:flex;flex-direction:column;gap:2px;color:var(--m);font-size:13px}input,select,textarea{font:inherit;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;color:var(--t)}
-textarea{width:100%;font:13px/1.45 ui-monospace,monospace;min-height:320px}code{font:12px ui-monospace,monospace;background:var(--bg);padding:1px 4px;border-radius:4px;word-break:break-all}
-.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-bottom:12px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row input[name=command]{flex:1;min-width:260px}
-.b{font-size:12px;font-weight:600;padding:1px 6px;border-radius:10px;background:var(--bg)}.RUNNING{color:#1a7f37}.FATAL,.BACKOFF,.EXITED{color:#cf222e}.STARTING{color:#9a6700}
-pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:auto;max-height:460px;white-space:pre-wrap;margin:0}.err h2{color:#cf222e}.muted{color:var(--m)}.links{display:flex;flex-wrap:wrap;gap:6px 14px}
+:root{--ink:#17202b;--bg:#eef1f5;--card:#fff;--bd:#dce2e9;--t:#1c2632;--m:#5d6b7b;--b:#2453d4;--bh:#1c44b3;--ok:#13803e;--bad:#c0292e;--warn:#a05a00;--r:10px}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--t)}
+header{position:sticky;top:0;z-index:5;background:var(--ink);color:#fff;padding:0 24px;min-height:56px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+header h1{font-size:16px;font-weight:650;margin:0;letter-spacing:-.01em}header h1 a{color:#fff;text-decoration:none}header .muted{color:#9fb0c3}
+header nav{margin-left:auto;display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+header nav a{color:#c9d4e0;text-decoration:none;padding:6px 12px;border-radius:8px;font-weight:500}header nav a:hover{color:#fff;background:#ffffff14}
+header nav a[aria-current]{background:#fff;color:var(--ink)}header nav form{margin-left:8px}
+header nav button{background:transparent;color:#c9d4e0;border-color:#ffffff33}header nav button:hover{background:#ffffff14;color:#fff}
+main{max-width:1200px;margin:28px auto;padding:0 20px}
+section{background:var(--card);border:1px solid var(--bd);border-radius:var(--r);padding:20px;margin-bottom:20px}
+h2{font-size:15px;font-weight:650;margin:0 0 14px;letter-spacing:-.005em}h2 small,h2 .muted{font-weight:400}
+a{color:var(--b);text-decoration:none}a:hover{text-decoration:underline}.btn:hover{text-decoration:none}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px 8px;border-top:1px solid var(--bd);vertical-align:middle}
+th{border:0;color:var(--m);font-weight:500;font-size:13px;padding-top:0}tbody tr:hover{background:#f6f8fb}
+td:last-child{text-align:right;white-space:nowrap}
+button,.btn{display:inline-flex;align-items:center;gap:6px;height:32px;font:inherit;font-weight:500;padding:0 12px;border:1px solid var(--bd);border-radius:8px;background:#fff;color:var(--t);cursor:pointer;text-decoration:none;vertical-align:middle;white-space:nowrap}
+button:hover,.btn:hover{background:#f3f6f9;border-color:#c5cdd7}
+button.p{background:var(--b);border-color:var(--b);color:#fff}button.p:hover{background:var(--bh);border-color:var(--bh)}
+button.d{color:var(--bad)}button.d:hover{background:#fdf1f1;border-color:#efc5c6}
+.btn[aria-current]{background:var(--ink);border-color:var(--ink);color:#fff}
+:focus-visible{outline:2px solid var(--b);outline-offset:2px}
+form.i{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+label{display:flex;flex-direction:column;gap:4px;color:var(--m);font-size:13px;font-weight:500}
+input,select,textarea{font:inherit;padding:0 10px;height:36px;border:1px solid var(--bd);border-radius:8px;color:var(--t);background:#fff}
+input[type=checkbox]{height:auto;accent-color:var(--b)}
+input:focus,select:focus,textarea:focus{border-color:var(--b);box-shadow:0 0 0 3px #2453d426;outline:none}
+textarea{width:100%;height:auto;padding:10px 12px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;min-height:320px;resize:vertical}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#f0f3f7;padding:1px 5px;border-radius:5px;word-break:break-all}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px;margin-bottom:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row input[name=command]{flex:1;min-width:260px}
+.b{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:2px 9px 2px 8px;border-radius:999px;background:#eef1f5;color:var(--m)}
+.b::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.b.RUNNING{color:var(--ok);background:#e8f5ed}.b.FATAL,.b.BACKOFF,.b.EXITED{color:var(--bad);background:#fcecec}.b.STARTING,.b.STOPPING{color:var(--warn);background:#fdf3e4}
+pre{background:#121a24;color:#e3e9f0;padding:14px;border-radius:8px;overflow:auto;max-height:460px;white-space:pre-wrap;margin:0;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
+.err{border-color:#efc5c6}.err h2{color:var(--bad)}.muted{color:var(--m)}
+.links{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:4px}
+@media (max-width:640px){header{padding:8px 14px}main{padding:0 12px}section{padding:16px}td:last-child{white-space:normal}}
 </style></head><body>
 <header><h1><a href="./">Git Apps</a></h1><?php if ($app): ?><span class="muted">/ <?= h($app) ?></span><?php endif ?>
 <nav><?php if ($authed): ?><a href="./"<?= !$app && !$page ? ' aria-current="page"' : '' ?>>Apps</a><a href="?page=supervisor"<?= $page === 'supervisor' ? ' aria-current="page"' : '' ?>>Supervisor</a><a href="?page=cloudflare"<?= $page === 'cloudflare' ? ' aria-current="page"' : '' ?>>Cloudflare</a><a href="?page=access"<?= $page === 'access' ? ' aria-current="page"' : '' ?>>Access</a><?php endif ?>
@@ -240,7 +265,7 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 <form method="post" action="<?= h($act) ?>" class="row" style="margin-top:12px"><?= $hidden . $nameField ?>
 <?php if ($isGit): ?><button class="p" name="action" value="deploy">Deploy</button><?php endif ?><button name="action" value="restart">Restart all</button>
 <button name="action" value="<?= $running ? 'stop' : 'start' ?>"><?= $running ? 'Stop all' : 'Start all' ?></button><button name="action" value="status">Status</button>
-<?php if ($isGit): ?><a href="<?= h("$act&log=deploy#logview") ?>">Deploy log</a> <button name="action" value="hook">Webhook</button><?php endif ?>
+<?php if ($isGit): ?><a href="<?= h("$act&log=deploy#logview") ?>" class="btn">Deploy log</a> <button name="action" value="hook">Webhook</button><?php endif ?>
 <button class="d" name="action" value="remove" onclick="return confirm('Remove <?= h($p['name']) ?>? Code, .env and the CloudPanel site are kept.')">Remove</button></form></section>
 <?php if ($log !== ''): ?><?= logViewer(($log === 'deploy' ? 'Deploy log' : "Log: $log") . " · {$p['name']}", "$act&stream=app&log=" . rawurlencode($log), $act,
     clearButton("$act&log=" . rawurlencode($log), $hidden . $nameField . '<input type="hidden" name="action" value="log_clear">')) ?><?php endif ?>
@@ -249,7 +274,7 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 <?php foreach (['' => $p['cmd']] + ($p['procs'] ?? []) as $k => $c): $st = $k === '' ? $p['state'] : ($p['proc_states'][$k] ?? 'UNKNOWN'); ?>
 <tr><td><strong><?= $k === '' ? 'main' : h($k) ?></strong></td><td><code><?= h($c) ?></code></td><td><?= stateBadge($st) ?></td>
 <td><form method="post" action="<?= h($act) ?>" class="i"><?= $hidden . $nameField ?><input type="hidden" name="proc" value="<?= h($k) ?>">
-<a href="<?= h("$act&log=" . rawurlencode($k === '' ? 'main' : $k) . '#logview') ?>">Logs</a><?php if ($k !== ''): ?> <button class="d" name="action" value="proc_remove" onclick="return confirm('Remove process <?= h($k) ?>?')">Remove</button><?php endif ?></form></td></tr>
+<a href="<?= h("$act&log=" . rawurlencode($k === '' ? 'main' : $k) . '#logview') ?>" class="btn">Logs</a><?php if ($k !== ''): ?> <button class="d" name="action" value="proc_remove" onclick="return confirm('Remove process <?= h($k) ?>?')">Remove</button><?php endif ?></form></td></tr>
 <?php endforeach ?></tbody></table>
 <form method="post" action="<?= h($act) ?>" class="row" style="margin-top:12px"><?= $hidden . $nameField ?>
 <input name="proc" required pattern="[a-z0-9][a-z0-9\-]{0,19}" placeholder="process name, e.g. worker" aria-label="Process name" style="width:200px">
@@ -284,7 +309,7 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 <td><?= stateBadge($r['state']) ?></td><td class="muted"><?= h($r['info']) ?></td>
 <td><form method="post" action="?page=supervisor" class="i"><?= $hidden ?><input type="hidden" name="action" value="sv"><input type="hidden" name="program" value="<?= h($r['program']) ?>">
 <?php foreach (['start' => 'Start', 'stop' => 'Stop', 'restart' => 'Restart'] as $op => $label): ?><button name="op" value="<?= $op ?>"><?= $label ?></button> <?php endforeach ?></form>
-<a href="?page=supervisor&amp;log=<?= h(rawurlencode($r['program'])) ?>#logview">Log</a></td></tr>
+<a href="?page=supervisor&amp;log=<?= h(rawurlencode($r['program'])) ?>#logview" class="btn">Log</a></td></tr>
 <?php endforeach ?></tbody></table><?php endif ?></section>
 
 <section id="add-service"<?= $addOpen ? '' : ' hidden' ?>><h2>Add service</h2><p class="muted">A long-running command that isn't a Git app, such as a worker, a bot or a tunnel. It runs as a site user and is restarted if it stops. After adding, manage it like an app: processes, .env, logs and commands.</p>
@@ -308,7 +333,7 @@ pre{background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;overflow:aut
 ?>
 <section><h2>Cloudflare sites</h2>
 <?php if (!$hasToken): ?><p class="muted">Set an API token below first.</p><?php else: ?><div class="links">
-<?php foreach ($users as $ds) foreach ($ds as $d): ?><a href="?page=cloudflare&amp;domain=<?= h(rawurlencode($d)) ?>"<?= $d === $cfDomain ? ' aria-current="page"' : '' ?>><?= h($d) ?></a><?php endforeach ?></div><?php endif ?></section>
+<?php foreach ($users as $ds) foreach ($ds as $d): ?><a class="btn" href="?page=cloudflare&amp;domain=<?= h(rawurlencode($d)) ?>"<?= $d === $cfDomain ? ' aria-current="page"' : '' ?>><?= h($d) ?></a><?php endforeach ?></div><?php endif ?></section>
 <?php if ($cfErr !== null && $cf === null): ?><section class="err"><h2>Could not load <?= h($cfDomain) ?> from Cloudflare</h2><pre><?= h($cfErr) ?></pre></section><?php endif ?>
 <?php if ($cf): ?>
 <section><h2><?= h($cf['domain']) ?> <span class="muted">· zone <?= h($cf['zone']) ?> · <?= h($cf['zone_status']) ?> · <?= h($cf['plan']) ?></span></h2>
@@ -353,7 +378,7 @@ The webhook endpoint <code>/hook.php</code> isn't covered, because GitHub/GitLab
 <td><?= stateBadge($p['state']) ?><?php foreach ($p['proc_states'] ?? [] as $k => $st): ?> <small><?= h($k) ?></small> <?= stateBadge($st) ?><?php endforeach ?></td>
 <td><?php if ($d): ?><a href="https://<?= h($d) ?>" target="_blank" rel="noopener"><?= h($d) ?></a> · <a href="<?= h("$panel/site/" . rawurlencode($d) . '/settings') ?>" target="_blank" rel="noopener">CloudPanel</a><?php endif ?><?= $p['port'] ? ' :' . (int)$p['port'] : '' ?></td>
 <td><?= h($p['branch'] ?? '') ?></td>
-<td><form method="post" class="i"><?= $hidden ?><input type="hidden" name="name" value="<?= h($p['name']) ?>"><?php if (!empty($p['repo'])): ?><button class="p" name="action" value="deploy">Deploy</button> <?php endif ?><button name="action" value="restart">Restart</button></form> <a href="?app=<?= h(rawurlencode($p['name'])) ?>">Manage</a></td></tr>
+<td><form method="post" class="i"><?= $hidden ?><input type="hidden" name="name" value="<?= h($p['name']) ?>"><?php if (!empty($p['repo'])): ?><button class="p" name="action" value="deploy">Deploy</button> <?php endif ?><button name="action" value="restart">Restart</button> <a class="btn" href="?app=<?= h(rawurlencode($p['name'])) ?>">Manage</a></form></td></tr>
 <?php endforeach ?></tbody></table><?php endif ?></section>
 
 <div id="add-app"<?= $addOpen || !$projects ? '' : ' hidden' ?>><section><h2>Add app</h2><form method="post"><?= $hidden ?>
