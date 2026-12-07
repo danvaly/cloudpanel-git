@@ -53,6 +53,23 @@ function cardHead(string $title, string $label, string $id, bool $open): string 
         . '\');s.hidden=!s.hidden;this.setAttribute(\'aria-expanded\',!s.hidden);if(!s.hidden)s.querySelector(\'input:not([type=hidden]),select\')?.focus()">' . h($label) . '</button></div>';
 }
 
+/** Inline stroke icons (24x24 paths), so the UI needs no external assets. */
+function icon(string $n): string {
+    $d = [
+        'apps' => 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+        'sv' => 'M4 5h16v5H4zM4 14h16v5H4zM8 7.5h.01M8 16.5h.01',
+        'cloud' => 'M7 18a5 5 0 1 1 1-9.9A6 6 0 0 1 19.5 10 4 4 0 0 1 18 18z',
+        'lock' => 'M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3',
+        'out' => 'M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10',
+        'ext' => 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
+        'git' => 'M6 3v12M18 9a3 3 0 1 0 0-.01M6 21a3 3 0 1 0 0-.01M18 12c0 4-6 3-10 7',
+        'proc' => 'M4 12h4l2-6 4 12 2-6h4',
+        'warn' => 'M12 4l9 16H3zM12 10v4M12 17h.01',
+        'globe' => 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
+    ][$n];
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' . $d . '"/></svg>';
+}
+
 function stateBadge(string $s): string { return '<span class="b ' . h($s) . '">' . h($s) . '</span>'; }
 
 /**
@@ -189,58 +206,78 @@ $authed = !empty($_SESSION['auth']);
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title><?= $app ? h($app) . ' · ' : ($page ? h(ucfirst($page)) . ' · ' : '') ?>Git Apps · CloudPanel</title>
 <style>
-:root{--ink:#17202b;--bg:#eef1f5;--card:#fff;--bd:#dce2e9;--t:#1c2632;--m:#5d6b7b;--b:#2453d4;--bh:#1c44b3;--ok:#13803e;--bad:#c0292e;--warn:#a05a00;--r:10px}
+:root{--bg:#eceef5;--side:#f7f8fb;--card:#fff;--inner:#f8f9fc;--bd:#e3e6ee;--t:#191c2b;--m:#666d80;--ink:#1b1f30;--inkh:#2d3350;--acc:#6366f1;--acc2:#8b8ff8;--ok:#16803c;--bad:#c72f35;--warn:#a35b00}
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
-body{margin:0;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--t)}
-header{position:sticky;top:0;z-index:5;background:var(--ink);color:#fff;padding:0 24px;min-height:56px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
-header h1{font-size:16px;font-weight:650;margin:0;letter-spacing:-.01em}header h1 a{color:#fff;text-decoration:none}header .muted{color:#9fb0c3}
-header nav{margin-left:auto;display:flex;gap:4px;align-items:center;flex-wrap:wrap}
-header nav a{color:#c9d4e0;text-decoration:none;padding:6px 12px;border-radius:8px;font-weight:500}header nav a:hover{color:#fff;background:#ffffff14}
-header nav a[aria-current]{background:#fff;color:var(--ink)}header nav form{margin-left:8px}
-header nav button{background:transparent;color:#c9d4e0;border-color:#ffffff33}header nav button:hover{background:#ffffff14;color:#fff}
-main{max-width:1200px;margin:28px auto;padding:0 20px}
-section{background:var(--card);border:1px solid var(--bd);border-radius:var(--r);padding:20px;margin-bottom:20px}
-h2{font-size:15px;font-weight:650;margin:0 0 14px;letter-spacing:-.005em}h2 small,h2 .muted{font-weight:400}
-a{color:var(--b);text-decoration:none}a:hover{text-decoration:underline}.btn:hover{text-decoration:none}
-table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px 8px;border-top:1px solid var(--bd);vertical-align:middle}
-th{border:0;color:var(--m);font-weight:500;font-size:13px;padding-top:0}tbody tr:hover{background:#f6f8fb}
-td:last-child{text-align:right;white-space:nowrap}
-button,.btn{display:inline-flex;align-items:center;gap:6px;height:32px;font:inherit;font-weight:500;padding:0 12px;border:1px solid var(--bd);border-radius:8px;background:#fff;color:var(--t);cursor:pointer;text-decoration:none;vertical-align:middle;white-space:nowrap}
-button:hover,.btn:hover{background:#f3f6f9;border-color:#c5cdd7}
-button.p{background:var(--b);border-color:var(--b);color:#fff}button.p:hover{background:var(--bh);border-color:var(--bh)}
-button.d{color:var(--bad)}button.d:hover{background:#fdf1f1;border-color:#efc5c6}
+body{margin:0;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:linear-gradient(160deg,#e4ecf6,#eeeaf6);color:var(--t);min-height:100vh}
+.shell{display:grid;grid-template-columns:240px 1fr;max-width:1440px;min-height:calc(100vh - 32px);margin:16px auto;background:var(--card);border:1px solid var(--bd);border-radius:18px;overflow:hidden;box-shadow:0 20px 50px -30px #2b2f5a40}
+aside{background:var(--side);border-right:1px solid var(--bd);display:flex;flex-direction:column;padding:18px 14px}
+.brand{display:flex;align-items:center;gap:10px;font-size:17px;font-weight:700;letter-spacing:-.02em;color:var(--t);text-decoration:none;padding:4px 8px 22px}
+.brand .ic{width:30px;height:30px;color:#fff}
+.side{display:flex;flex-direction:column;gap:4px}.side.bottom{margin-top:auto;padding-top:14px;border-top:1px solid var(--bd)}
+.side a,.side button{display:flex;align-items:center;gap:12px;height:42px;padding:0 12px;border-radius:10px;color:var(--t);text-decoration:none;font-weight:500;border:0;background:none;width:100%;justify-content:flex-start}
+.side a:hover,.side button:hover{background:#eceef4;text-decoration:none}
+.side a[aria-current]{background:var(--ink);color:#fff}.side svg{width:19px;height:19px;flex:none}
+.content{display:flex;flex-direction:column;min-width:0;background:#fbfbfd}
+.top{display:flex;align-items:center;gap:12px;min-height:68px;padding:0 28px;border-bottom:1px solid var(--bd);background:var(--card)}
+.top h1{font-size:19px;font-weight:650;margin:0;letter-spacing:-.015em}.top .muted{margin-left:auto}
+main{padding:24px 28px 40px;max-width:1180px;width:100%}
+section{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:20px 22px;margin-bottom:20px}
+h2{font-size:16px;font-weight:650;margin:0 0 14px;letter-spacing:-.01em}h2 small,h2 .muted{font-weight:400;font-size:14px}
+a{color:#4b4fd8;text-decoration:none}a:hover{text-decoration:underline}.btn:hover{text-decoration:none}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.stat{display:flex;align-items:center;gap:14px;background:var(--inner);border:1px solid var(--bd);border-radius:12px;padding:16px}
+.stat small{display:block;color:var(--m);font-size:13px}.stat strong{font-size:22px;font-weight:650;line-height:1.2}
+.ic{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:11px;background:linear-gradient(145deg,var(--acc2),var(--acc));color:#fff;flex:none}.ic svg{width:55%;height:55%}
+.ic.bad{background:linear-gradient(145deg,#f39a9e,#d9434a)}
+table{width:100%;border-collapse:separate;border-spacing:0;border:1px solid var(--bd);border-radius:12px;overflow:hidden}
+td,th{text-align:left;padding:12px 14px;border-top:1px solid var(--bd);vertical-align:middle}
+th{border:0;background:var(--inner);color:var(--m);font-weight:500;font-size:13px}tbody tr:hover{background:#fafaff}
+td:last-child{text-align:right;white-space:nowrap}td:last-child form{flex-wrap:nowrap;justify-content:flex-end}
+button,.btn{display:inline-flex;align-items:center;gap:6px;height:36px;font:inherit;font-weight:500;padding:0 14px;border:1px solid var(--bd);border-radius:10px;background:#fff;color:var(--t);cursor:pointer;text-decoration:none;vertical-align:middle;white-space:nowrap}
+button:hover,.btn:hover{background:#f4f5f9;border-color:#d3d7e2}
+button.p{background:var(--ink);border-color:var(--ink);color:#fff}button.p:hover{background:var(--inkh);border-color:var(--inkh)}
+button.d{color:var(--bad)}button.d:hover{background:#fdf1f2;border-color:#f0c9cb}
 .btn[aria-current]{background:var(--ink);border-color:var(--ink);color:#fff}
-:focus-visible{outline:2px solid var(--b);outline-offset:2px}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 form.i{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
-label{display:flex;flex-direction:column;gap:4px;color:var(--m);font-size:13px;font-weight:500}
-input,select,textarea{font:inherit;padding:0 10px;height:36px;border:1px solid var(--bd);border-radius:8px;color:var(--t);background:#fff}
-input[type=checkbox]{height:auto;accent-color:var(--b)}
-input:focus,select:focus,textarea:focus{border-color:var(--b);box-shadow:0 0 0 3px #2453d426;outline:none}
-textarea{width:100%;height:auto;padding:10px 12px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;min-height:320px;resize:vertical}
-code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#f0f3f7;padding:1px 5px;border-radius:5px;word-break:break-all}
+label{display:flex;flex-direction:column;gap:5px;color:var(--m);font-size:13px;font-weight:500}
+input,select,textarea{font:inherit;padding:0 12px;height:40px;border:1px solid var(--bd);border-radius:10px;color:var(--t);background:#fff}
+input[type=checkbox]{height:auto;accent-color:var(--ink)}
+input:focus,select:focus,textarea:focus{border-color:var(--acc);box-shadow:0 0 0 3px #6366f126;outline:none}
+textarea{width:100%;height:auto;padding:12px 14px;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;min-height:320px;resize:vertical}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#f1f2f7;padding:1px 6px;border-radius:6px;word-break:break-all}
 .g{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px;margin-bottom:14px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row input[name=command]{flex:1;min-width:260px}
-.b{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:2px 9px 2px 8px;border-radius:999px;background:#eef1f5;color:var(--m)}
+.b{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:2px 10px 2px 8px;border-radius:8px;border:1px solid #dfe2ea;background:#f3f4f8;color:var(--m)}
 .b::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
-.b.RUNNING{color:var(--ok);background:#e8f5ed}.b.FATAL,.b.BACKOFF,.b.EXITED{color:var(--bad);background:#fcecec}.b.STARTING,.b.STOPPING{color:var(--warn);background:#fdf3e4}
-pre{background:#121a24;color:#e3e9f0;padding:14px;border-radius:8px;overflow:auto;max-height:460px;white-space:pre-wrap;margin:0;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
-.err{border-color:#efc5c6}.err h2{color:var(--bad)}.muted{color:var(--m)}
-.links{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:4px}
-@media (max-width:640px){header{padding:8px 14px}main{padding:0 12px}section{padding:16px}td:last-child{white-space:normal}}
+.b.RUNNING{color:var(--ok);background:#ebf7ef;border-color:#c4e6cf}.b.FATAL,.b.BACKOFF,.b.EXITED{color:var(--bad);background:#fdeeee;border-color:#f3c8ca}.b.STARTING,.b.STOPPING{color:var(--warn);background:#fff4e2;border-color:#f3d9ae}
+pre{background:#161a29;color:#e4e7f2;padding:14px 16px;border-radius:12px;overflow:auto;max-height:460px;white-space:pre-wrap;margin:0;font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
+.err{border-color:#f0c9cb;background:#fffafa}.err h2{color:var(--bad)}.muted{color:var(--m)}
+.links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:4px}
+.login{max-width:380px;margin:12vh auto}
+@media (max-width:860px){.shell{grid-template-columns:minmax(0,1fr);margin:0;border-radius:0;border:0}aside{flex-direction:row;align-items:center;overflow-x:auto;padding:10px;border-right:0;border-bottom:1px solid var(--bd)}
+.brand{padding:0 10px 0 4px}.side,.side.bottom{flex-direction:row;margin:0;padding:0;border:0}.side a,.side button{width:auto;height:38px}.side a span,.side button span{display:none}.side a[aria-current] span{display:inline}
+.top{padding:0 16px}main{padding:16px}section{padding:16px;overflow-x:auto}.stats{grid-template-columns:1fr 1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
-<header><h1><a href="./">Git Apps</a></h1><?php if ($app): ?><span class="muted">/ <?= h($app) ?></span><?php endif ?>
-<nav><?php if ($authed): ?><a href="./"<?= !$app && !$page ? ' aria-current="page"' : '' ?>>Apps</a><a href="?page=supervisor"<?= $page === 'supervisor' ? ' aria-current="page"' : '' ?>>Supervisor</a><a href="?page=cloudflare"<?= $page === 'cloudflare' ? ' aria-current="page"' : '' ?>>Cloudflare</a><a href="?page=access"<?= $page === 'access' ? ' aria-current="page"' : '' ?>>Access</a><?php endif ?>
-<a href="<?= h($panel) ?>" target="_blank" rel="noopener">CloudPanel ↗</a>
-<?php if ($authed): ?><form method="post" class="i"><?= $hidden ?><button name="action" value="logout">Log out</button></form><?php endif ?></nav></header>
-<main>
-<?php if (!$authed): ?>
-<section style="max-width:340px;margin:60px auto"><h2>Log in</h2><form method="post"><?= $hidden ?>
-<label>Password<input type="password" name="password" required autofocus autocomplete="current-password"></label><p><button class="p" name="action" value="login">Log in</button></p></form></section>
-<?php else:
+<?php if ($authed):
     [$list, $listErr] = cliJson(['list', '--json']);
     $projects = [];
     foreach ($list ?? [] as $p) $projects[$p['name']] = $p;
     $users = cliJson(['users'])[0] ?? [];
+    $nav = ['' => ['Apps', 'apps'], 'supervisor' => ['Supervisor', 'sv'], 'cloudflare' => ['Cloudflare', 'cloud'], 'access' => ['Access', 'lock']];
+    $title = $app !== '' ? $app : ($nav[$page][0] ?? 'Apps'); ?>
+<div class="shell"><aside><a class="brand" href="./"><span class="ic"><?= icon('git') ?></span>Git Apps</a>
+<nav class="side" aria-label="Main"><?php foreach ($nav as $k => [$label, $ic]): ?><a href="<?= $k === '' ? './' : "?page=$k" ?>"<?= $page === $k && ($k !== '' || $app === '') ? ' aria-current="page"' : '' ?>><?= icon($ic) ?><span><?= $label ?></span></a><?php endforeach ?></nav>
+<div class="side bottom"><a href="<?= h($panel) ?>" target="_blank" rel="noopener"><?= icon('ext') ?><span>CloudPanel</span></a>
+<form method="post"><?= $hidden ?><button name="action" value="logout"><?= icon('out') ?><span>Log out</span></button></form></div></aside>
+<div class="content"><div class="top"><h1><?= h($title) ?></h1><?php if (isset($projects[$app])) echo stateBadge($projects[$app]['state']); ?><?php if ($app !== ''): ?><a class="muted" href="./">← All apps</a><?php endif ?></div>
+<?php endif ?>
+<main>
+<?php if (!$authed): ?>
+<section class="login"><h2 class="row"><span class="ic"><?= icon('git') ?></span>Git Apps</h2><form method="post"><?= $hidden ?>
+<label>Password<input type="password" name="password" required autofocus autocomplete="current-password"></label><p><button class="p" name="action" value="login">Log in</button></p></form></section>
+<?php else:
     $p = $projects[$app] ?? null;
 ?>
 <?php if ($out): ?><section class="<?= $out['ok'] ? '' : 'err' ?>" role="status"><h2><?= h($out['title']) ?></h2><pre><?= h($out['text']) ?: '(no output)' ?></pre></section><?php endif ?>
@@ -257,8 +294,7 @@ pre{background:#121a24;color:#e3e9f0;padding:14px;border-radius:8px;overflow:aut
     $bin = ($p['type'] ?? '') === 'laravel-rust' ? $p['cmd'] : null;
     $quick = $bin ? ['Migrate' => "$bin migrate --force", 'Seed' => "$bin db:seed --force", 'Clear cache' => "$bin cache:clear", 'Routes' => "$bin route:list", 'Schedule' => "$bin schedule:list"] : [];
 ?>
-<section><h2><?= h($p['name']) ?> <?= stateBadge($p['state']) ?></h2>
-<p class="muted"><?= h($p['type'] ?? 'custom') ?><?php if ($isGit): ?> · <code><?= h($p['repo']) ?></code> @ <?= h($p['branch']) ?><?php endif ?> · user <?= h($p['user']) ?> · <code><?= h($p['dir']) ?></code><?= $p['port'] ? ' · port ' . (int)$p['port'] : '' ?></p>
+<section><p class="muted" style="margin-top:0"><?= h($p['type'] ?? 'custom') ?><?php if ($isGit): ?> · <code><?= h($p['repo']) ?></code> @ <?= h($p['branch']) ?><?php endif ?> · user <?= h($p['user']) ?> · <code><?= h($p['dir']) ?></code><?= $p['port'] ? ' · port ' . (int)$p['port'] : '' ?></p>
 <?php if ($domain): ?><div class="links"><a href="https://<?= h($domain) ?>" target="_blank" rel="noopener"><strong><?= h($domain) ?> ↗</strong></a>
 <?php foreach (PANEL_PAGES as $path => $label): ?><a href="<?= h("$panel/site/" . rawurlencode($domain) . "/$path") ?>" target="_blank" rel="noopener"><?= h($label) ?></a><?php endforeach ?>
 <a href="?page=cloudflare&amp;domain=<?= h(rawurlencode($domain)) ?>">Cloudflare</a></div><?php endif ?>
@@ -369,6 +405,12 @@ The webhook endpoint <code>/hook.php</code> isn't covered, because GitHub/GitLab
 <p><button class="p" name="action" value="allow_save">Save</button></p></form></section>
 
 <?php else: ?>
+<?php $procs = array_merge(...array_map(fn($p) => [$p['state'], ...array_values($p['proc_states'] ?? [])], array_values($projects ?: [['state' => null]])));
+    $bad = count(array_filter($procs, fn($s) => in_array($s, ['FATAL', 'BACKOFF', 'EXITED'], true)));
+    $stats = [['apps', 'Apps & services', count($projects)], ['proc', 'Processes running', count(array_keys($procs, 'RUNNING', true))],
+        ['warn', 'Need attention', $bad], ['globe', 'CloudPanel sites', count(array_merge(...array_values($users ?: [[]])))]]; ?>
+<section><h2>Overview</h2><div class="stats"><?php foreach ($stats as [$ic, $label, $n]): ?>
+<div class="stat"><span class="ic<?= $ic === 'warn' && $n ? ' bad' : '' ?>"><?= icon($ic) ?></span><div><small><?= h($label) ?></small><strong><?= (int)$n ?></strong></div></div><?php endforeach ?></div></section>
 <section><?= cardHead('Apps &amp; services', 'Add app', 'add-app', $addOpen || !$projects) ?>
 <?php if (!$projects): ?><p class="muted">No apps yet. Use <em>Add app</em> to create one.</p>
 <?php else: ?><table><thead><tr><th>Name</th><th>Type</th><th>Processes</th><th>Domain</th><th>Branch</th><th></th></tr></thead><tbody>
@@ -405,4 +447,4 @@ The first build runs in the background: follow it with <em>Deploy log</em> on th
 <button name="action" value="key">Show / create key</button></form></section></div>
 <?php endif ?>
 <?php endif ?>
-</main></body></html>
+</main><?php if ($authed): ?></div></div><?php endif ?></body></html>
